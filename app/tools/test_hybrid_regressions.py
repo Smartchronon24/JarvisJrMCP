@@ -308,3 +308,32 @@ def test_batch_registration_skips_invalid_tools_and_keeps_the_rest():
     assert [m.name for m in metas] == ["s__good"]
     assert registry.get_tool("s__good") is not None
     assert len(registry) == 1
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ('{"tools": ["a__x", "made_up"]}', ["a__x"]),
+    ('{"tools": []}', []),
+    ('["a__x"]', ["a__x"]),
+    ('Sure: ["b__y"] is the one.', ["b__y"]),
+    ('{"tool_names": ["b__y"]}', ["b__y"]),
+    # JSON mode makes some models put the names in the keys. That is not "no tools".
+    ('{"a__x": []}', ["a__x"]),
+    ('{"a__x": {}, "b__y": {}}', ["a__x", "b__y"]),
+    ('{}', None),
+    ('no idea', None),
+])
+def test_selector_reply_shapes(raw, expected):
+    from app.tools.selector import _parse_llm_selection
+    assert _parse_llm_selection(raw, {"a__x", "b__y"}) == expected
+
+
+def test_selected_tool_brings_its_prerequisite_when_it_is_a_candidate():
+    from app.tools.selector import _with_prerequisites
+    valid = {"memory__add_observations", "memory__create_entities"}
+    assert _with_prerequisites(["memory__add_observations"], valid) == [
+        "memory__add_observations", "memory__create_entities",
+    ]
+    assert _with_prerequisites(["memory__add_observations"], {"memory__add_observations"}) == [
+        "memory__add_observations",
+    ]
+

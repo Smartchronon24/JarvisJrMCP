@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.llm import ProviderError, get_provider, set_model_config
+from app.llm import openai as openai_module
 from app.llm import config as llm_config
 from app.llm.openai import OpenAIProvider, OpenRouterProvider, to_openai_messages
 
@@ -59,6 +60,7 @@ class FakeAPI:
         self.script: list[list[dict]] = []
         self.error: tuple[int, str] | None = None
         self.reject_json_mode = False
+        self.reject_tools_with_reasoning = False
         api = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -84,6 +86,15 @@ class FakeAPI:
                     return self._send_json(api.error[0], {"error": {"message": api.error[1], "code": api.error[1]}})
                 if api.reject_json_mode and "response_format" in request:
                     return self._send_json(400, {"error": {"message": "response_format is not supported"}})
+                if (
+                    api.reject_tools_with_reasoning
+                    and request.get("tools")
+                    and request.get("reasoning_effort") != "none"
+                ):
+                    return self._send_json(400, {"error": {"message": (
+                        "Function tools with reasoning_effort are not supported for this model. "
+                        "Set reasoning_effort to 'none'."
+                    )}})
                 problem = validate_transcript(request["messages"])
                 if problem:
                     return self._send_json(400, {"error": {"message": problem}})
@@ -273,6 +284,24 @@ def test_model_without_json_mode_is_retried_without_it(api, provider):
     response = provider.chat(model="m", messages=[{"role": "user", "content": "x"}], response_format="json")
     assert response.message.content == '{"ok": true}'
     assert "response_format" not in api.requests[-1]
+
+
+def test_model_refusing_tools_with_reasoning_keeps_its_tools(api, provider, monkeypatch):
+    monkeypatch.setattr(openai_module, "_NO_REASONING_WITH_TOOLS", set())
+    api.reject_tools_with_reasoning = True
+    tool = {"type": "function", "function": {"name": "t", "parameters": {"type": "object"}}}
+    for _ in range(2):
+        api.script.append([sse_chunk({"role": "assistant", "content": "ok"})])
+        chunks = list(provider.chat(
+            model="m", messages=[{"role": "user", "content": "hi"}], tools=[tool], stream=True,
+        ))
+        assert "".join(c.message.content or "" for c in chunks) == "ok"
+    # First turn learns the rule; the second goes straight through.
+    assert len(api.requests) == 3
+    assert api.requests[-1]["tools"] and api.requests[-1]["reasoning_effort"] == "none"
+    # Requests without tools keep the model's normal reasoning.
+    provider.chat(model="m", messages=[{"role": "user", "content": "hi"}])
+    assert "reasoning_effort" not in api.requests[-1]
 
 
 def test_used_up_credit_gives_a_clear_error(api, provider):

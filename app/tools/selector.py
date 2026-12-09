@@ -342,8 +342,8 @@ RULES:
 - Only select tools that are genuinely needed for this specific task.
 - If the task requires multiple steps (e.g. find a contact then read their messages), include all tools needed for the full workflow.
 - Do NOT include tools for actions not requested (e.g. do not include send_message unless the user wants to send something).
-- If no tools are needed (e.g. simple greeting), return an empty list.
-- Return ONLY a JSON array of tool names from the provided list. No explanation.
+- If no tools are needed (e.g. simple greeting), return an empty "tools" list.
+- Return ONLY the JSON object shown below, using names from the provided list. No explanation.
 
 USER REQUEST:
 {request}
@@ -351,8 +351,8 @@ USER REQUEST:
 AVAILABLE TOOLS:
 {tools_block}
 
-Respond with ONLY a valid JSON array, for example:
-["tool_name_1", "tool_name_2"]
+Respond with ONLY a valid JSON object, for example:
+{{"tools": ["tool_name_1", "tool_name_2"]}}
 """
 
 
@@ -366,6 +366,16 @@ def _format_tools_block(candidates: list[ToolMetadata]) -> str:
         params = ", ".join(meta.parameter_names) if meta.parameter_names else "none"
         lines.append(f"- {meta.name}: {meta.description or '(no description)'} [params: {params}]")
     return "\n".join(lines)
+
+
+# A tool that cannot work alone, and the tool it depends on. A model asked for the
+# minimal set can't see this from the descriptions: observations need an existing entity.
+_PREREQUISITES = {"memory__add_observations": "memory__create_entities"}
+
+
+def _with_prerequisites(names: list[str], valid_names: set[str]) -> list[str]:
+    needed = (_PREREQUISITES[n] for n in names if n in _PREREQUISITES)
+    return names + [n for n in needed if n in valid_names and n not in names]
 
 
 def _parse_llm_selection(
@@ -386,19 +396,33 @@ def _parse_llm_selection(
             if not line.strip().startswith("```")
         ).strip()
 
-    # Try to extract the first JSON array from the response
-    match = re.search(r"\[.*?\]", text, re.DOTALL)
-    if not match:
-        logger.warning("[SELECTOR:llm] Response contains no JSON array: %r", text[:120])
-        return None
-
+    # The reply is {"tools": [...]}. Bare arrays and arrays wrapped in prose also occur:
+    # JSON mode is not available on every model, and some ignore the requested shape.
     try:
-        names = json.loads(match.group())
-    except json.JSONDecodeError as exc:
-        logger.warning("[SELECTOR:llm] JSON parse error: %s | raw: %r", exc, text[:120])
-        return None
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        match = re.search(r"\[.*?\]", text, re.DOTALL)
+        try:
+            data = json.loads(match.group()) if match else None
+        except json.JSONDecodeError:
+            data = None
 
-    if not isinstance(names, list):
+    if isinstance(data, dict):
+        lists = [value for value in data.values() if isinstance(value, list)]
+        if isinstance(data.get("tools"), list):
+            names = data["tools"]
+        elif valid_names & set(data):
+            # {"tool_name": ...}: the names are the keys, whatever the values are.
+            names = list(data)
+        elif len(lists) == 1:
+            names = lists[0]
+        else:
+            logger.warning("[SELECTOR:llm] Unrecognized JSON object: %r", text[:120])
+            return None
+    elif isinstance(data, list):
+        names = data
+    else:
+        logger.warning("[SELECTOR:llm] Response contains no tool list: %r", text[:120])
         return None
 
     # Validate: only return names that are in the candidate set
@@ -542,7 +566,7 @@ class LLMToolSelector(ToolSelectionStrategy):
         )
 
         messages = [
-            {"role": "system", "content": "You are a precise tool selection assistant. Always respond with only a valid JSON array."},
+            {"role": "system", "content": "You are a precise tool selection assistant. Always respond with only a valid JSON object."},
             {"role": "user", "content": prompt},
         ]
 
@@ -595,7 +619,7 @@ class LLMToolSelector(ToolSelectionStrategy):
             logger.info("[SELECTOR:llm] Model returned empty tool list (task needs no tools).")
             return []
 
-        return parsed
+        return _with_prerequisites(parsed, valid_names)
 
 
 # ---------------------------------------------------------------------------

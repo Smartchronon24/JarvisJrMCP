@@ -116,6 +116,10 @@ def _parse_arguments(raw: str | None, tool_name: str) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+# Models seen to refuse tools with reasoning on, so later requests skip the failed attempt.
+_NO_REASONING_WITH_TOOLS: set[str] = set()
+
+
 class OpenAICompatibleProvider:
     """Chat Completions client. Subclasses name the service and where it lives."""
 
@@ -200,21 +204,37 @@ class OpenAICompatibleProvider:
 
         try:
             client = self._get_client()
-            try:
-                response = client.chat.completions.create(**kwargs)
-            except OpenAIError as exc:
-                # Not every model on a routing service accepts JSON mode; the callers
-                # parse the text themselves, so the request still works without it.
-                if "response_format" not in kwargs or "response_format" not in str(exc):
-                    raise
-                del kwargs["response_format"]
-                response = client.chat.completions.create(**kwargs)
+            if tools and model in _NO_REASONING_WITH_TOOLS:
+                kwargs["reasoning_effort"] = "none"
+            # Each adjustment below can apply once, so a request has at most two retries.
+            for attempts_left in (2, 1, 0):
+                try:
+                    response = client.chat.completions.create(**kwargs)
+                    break
+                except OpenAIError as exc:
+                    if not attempts_left or not self._adapt_request(kwargs, str(exc), model):
+                        raise
         except ProviderError:
             raise
         except Exception as exc:
             raise self._provider_error(exc) from exc
 
         return self._stream_generator(response) if stream else self._parse_response(response)
+
+    @staticmethod
+    def _adapt_request(kwargs: dict[str, Any], error: str, model: str) -> bool:
+        """Change the request to suit what this model just said it can't do."""
+        # Some reasoning models refuse function tools on this endpoint unless reasoning is off.
+        if kwargs.get("tools") and "reasoning_effort" in error and "reasoning_effort" not in kwargs:
+            _NO_REASONING_WITH_TOOLS.add(model)
+            kwargs["reasoning_effort"] = "none"
+            return True
+        # Not every model on a routing service accepts JSON mode; the callers
+        # parse the text themselves, so the request still works without it.
+        if "response_format" in kwargs and "response_format" in error:
+            del kwargs["response_format"]
+            return True
+        return False
 
     def _stream_generator(self, response: Iterable[Any]) -> Iterable[ChatResponse]:
         pending_calls: dict[int, dict[str, str]] = {}
