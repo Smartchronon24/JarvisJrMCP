@@ -4,6 +4,9 @@
  * User preferences, theme, and MCP toggles
  */
 
+// Every role the backend routes separately. A role missing here can't be changed from the UI.
+const LLM_ROLES = ['router', 'planner', 'worker', 'selector', 'default'];
+
 class SettingsScreen {
     constructor() {
         this.jarvisNameInput = document.getElementById('jarvis-name');
@@ -68,12 +71,13 @@ class SettingsScreen {
             this.applyAnimations(e.checked);
         });
 
-        ['router', 'planner', 'worker'].forEach((role) => {
+        LLM_ROLES.forEach((role) => {
             const providerSelect = document.getElementById(`${role}-provider`);
             const modelSelect = document.getElementById(`${role}-model`);
             providerSelect.addEventListener('change', () => {
                 this.llmDraft[role].provider = providerSelect.value;
-                this.loadLlmModels(role, providerSelect.value);
+                const fallback = this.llmProviders[providerSelect.value]?.default_model || '';
+                this.loadLlmModels(role, providerSelect.value, fallback);
             });
             modelSelect.addEventListener('change', () => {
                 this.llmDraft[role].model = modelSelect.value;
@@ -88,7 +92,7 @@ class SettingsScreen {
             if (!response.ok) throw new Error('Could not load LLM settings.');
             const data = await response.json();
             this.llmProviders = data.providers || {};
-            ['router', 'planner', 'worker'].forEach((role) => {
+            LLM_ROLES.forEach((role) => {
                 this.llmDraft[role] = { ...data[role] };
                 this.renderLlmProviders(role);
                 this.loadLlmModels(role, data[role].provider, data[role].model);
@@ -113,10 +117,14 @@ class SettingsScreen {
         select.disabled = true;
         select.innerHTML = '<option>Loading models...</option>';
         try {
-            const response = await fetch(`/api/settings/llm/models?provider=${encodeURIComponent(provider)}`);
-            const data = await response.json();
-            if (!response.ok) throw new Error(data.error || 'Unable to retrieve models.');
-            const models = Array.isArray(data.models) ? data.models : [];
+            this.modelLists ??= {};
+            this.modelLists[provider] ??= fetch(`/api/settings/llm/models?provider=${encodeURIComponent(provider)}`)
+                .then(async (response) => {
+                    const data = await response.json();
+                    if (!response.ok) throw new Error(data.error || 'Unable to retrieve models.');
+                    return Array.isArray(data.models) ? data.models : [];
+                });
+            const models = [...await this.modelLists[provider]];
             if (selectedModel && !models.includes(selectedModel)) models.unshift(selectedModel);
             select.innerHTML = models.length
                 ? models.map((model) => `<option value="${this.escapeHtml(model)}">${this.escapeHtml(model)}</option>`).join('')
@@ -124,7 +132,12 @@ class SettingsScreen {
             select.value = selectedModel || models[0] || '';
             this.llmDraft[role].model = select.value;
         } catch (error) {
-            select.innerHTML = `<option value="">${this.escapeHtml(error.message)}</option>`;
+            delete this.modelLists[provider];
+            // No list yet (often no key yet). Keep a usable model so the key and model can be saved together.
+            select.innerHTML = selectedModel
+                ? `<option value="${this.escapeHtml(selectedModel)}">${this.escapeHtml(selectedModel)}</option>`
+                : `<option value="">${this.escapeHtml(error.message)}</option>`;
+            this.llmDraft[role].model = selectedModel;
             this.setLlmStatus(`${provider}: ${error.message}`, true);
         } finally {
             select.disabled = false;
@@ -142,7 +155,7 @@ class SettingsScreen {
         this.llmSaveButton.disabled = true;
         this.setLlmStatus('Saving...');
         try {
-            for (const role of ['router', 'planner', 'worker']) {
+            for (const role of LLM_ROLES) {
                 if (!this.llmDraft[role].provider || !this.llmDraft[role].model) throw new Error(`${role} provider and model are required.`);
                 const provider = this.llmDraft[role].provider;
                 const providerInfo = this.llmProviders[provider];
@@ -151,7 +164,7 @@ class SettingsScreen {
                     throw new Error(`${provider[0].toUpperCase() + provider.slice(1)} API key is required before saving ${role}.`);
                 }
             }
-            for (const role of ['router', 'planner', 'worker']) {
+            for (const role of LLM_ROLES) {
                 const response = await fetch(`/api/settings/llm/${role}`, {
                     method: 'PATCH', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(this.llmDraft[role]),
@@ -171,8 +184,10 @@ class SettingsScreen {
                 input.value = '';
                 this.llmProviders[provider].configured = true;
             }
+            this.modelLists = {};
             this.renderKeyStatuses();
             this.setLlmStatus('Changes saved.');
+            window.dispatchEvent(new Event('llm-settings-saved'));
         } catch (error) {
             this.setLlmStatus(error.message, true);
         } finally {
@@ -231,6 +246,7 @@ class SettingsScreen {
                         <div class="mcp-toggle-info">
                             <h3>${server.name}</h3>
                             <p>${server.description}</p>
+                            ${server.connected ? '' : '<p class="mcp-not-connected">Not connected. See the Tools page.</p>'}
                             <div class="mcp-disabled-message">
                                 Jarvis cannot use this capability when disabled.
                             </div>
@@ -273,6 +289,9 @@ class SettingsScreen {
                     }
                 } catch (e) {
                     console.warn('[MCP Policy] Could not reach backend to enforce toggle:', e);
+                    appState.toggleMcp(mcpId, currentlyEnabled);
+                    toggle.classList.toggle('active');
+                    toggle.closest('.mcp-toggle-item').classList.toggle('disabled');
                 }
             });
         });

@@ -36,6 +36,26 @@ def _cap_tool_result(text: str, limit: int) -> str:
     return f"{text[:limit]}\n\n[Tool result truncated: {omitted} more characters omitted.]"
 
 
+def _limit_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep what is resent on every call bounded, so long chats don't grow in cost forever.
+
+    The whole chat stays saved and visible; this only limits what the model is sent.
+    """
+    limit = int(os.environ.get("JARVIS_MAX_HISTORY_MESSAGES", "60"))
+    if len(messages) > limit + 1:
+        head = messages[:1] if messages[0].get("role") == "system" else []
+        messages = head + messages[-limit:]
+    last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
+    old_limit = int(os.environ.get("JARVIS_MAX_OLD_TOOL_RESULT_CHARS", "4000"))
+    limited = []
+    for index, message in enumerate(messages):
+        content = message.get("content")
+        if index < last_user and message.get("role") == "tool" and isinstance(content, str) and len(content) > old_limit:
+            message = {**message, "content": content[:old_limit] + "\n[Older result shortened.]"}
+        limited.append(message)
+    return limited
+
+
 def to_openai_messages(
     messages: Iterable[dict[str, Any]],
     *,
@@ -48,6 +68,7 @@ def to_openai_messages(
     without the calls that produced them; those become plain context, because
     the API rejects a tool message that does not answer a call.
     """
+    messages = _limit_history(list(messages))
     converted: list[dict[str, Any]] = []
     unanswered: list[str] = []
     next_id = 0
@@ -176,6 +197,10 @@ class OpenAICompatibleProvider:
         lowered = message.lower()
         if "insufficient_quota" in lowered or "insufficient credits" in lowered:
             message = f"{self.name}: the API credit is used up. Add credit or switch provider. ({message})"
+        elif "invalid_api_key" in lowered or "incorrect api key" in lowered:
+            message = f"{self.name}: the API key was rejected. Check it in Settings or .env."
+        elif "model_not_found" in lowered:
+            message = f"{self.name}: this account can't use that model. Choose another in Settings."
         return ProviderError(
             message,
             supports_tools=not any(phrase in lowered for phrase in _NO_TOOL_SUPPORT_PHRASES),

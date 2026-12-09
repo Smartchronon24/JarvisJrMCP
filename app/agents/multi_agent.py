@@ -11,6 +11,7 @@ Hard Task Enforcement:
   Hard 5: Multi-tool execution — allowed_tools can span multiple MCPs for a single capability
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -250,7 +251,8 @@ Example output:
         try:
             # response_format="json" asks the provider to guarantee a JSON response
             t0 = time.time()
-            response = self.provider.chat(
+            response = await asyncio.to_thread(
+                self.provider.chat,
                 model=self.model,
                 messages=messages,
                 response_format="json",

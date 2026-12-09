@@ -5,7 +5,10 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from urllib.parse import urlsplit
+
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
@@ -19,19 +22,57 @@ from app.agents.ollama_agent import JarvisAgent, validate_provider
 
 agent = None
 startup_error = None
+provider_warning = None
+chat_lock = asyncio.Lock()
 gateway_transport = GatewayTransport()
+
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+class LocalOnlyMiddleware:
+    """Stop other websites from driving Jarvis through the browser of the person using it.
+
+    Any page can send requests to localhost. Without this, one could read files or send
+    WhatsApp messages through the chat API. The Host check also stops DNS rebinding.
+    """
+
+    def __init__(self, app_):
+        self.app = app_
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not self._allowed(scope):
+            await JSONResponse({"error": "Only local pages can use this server."}, status_code=403)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    def _allowed(scope) -> bool:
+        headers = {key.decode("latin-1").lower(): value.decode("latin-1") for key, value in scope["headers"]}
+        host = urlsplit(f"//{headers.get('host', 'localhost')}").hostname
+        if host not in LOCAL_HOSTS:
+            return False
+        origin = headers.get("origin")
+        if origin is None or scope["method"] in {"GET", "HEAD", "OPTIONS"}:
+            return True
+        return urlsplit(origin).hostname in LOCAL_HOSTS
 
 
 async def startup():
-    global agent, startup_error
-    if not validate_provider():
-        startup_error = "The configured LLM provider is not reachable or the requested model is not available."
-        print(f"[FATAL] {startup_error}")
-        return
+    global agent, startup_error, provider_warning
+    # A wrong or unreachable provider must not stop the app: the settings page is how it gets fixed.
+    try:
+        provider_ok = validate_provider()
+    except ValueError as exc:
+        provider_ok, provider_warning = False, str(exc)
+    if not provider_ok:
+        provider_warning = provider_warning or (
+            "The default LLM provider is not reachable or its model is not available. Check Settings."
+        )
+        print(f"[WARNING] {provider_warning}")
 
-    agent = JarvisAgent()
     print("Connecting to MCP servers...")
     try:
+        agent = JarvisAgent()
         connected, failed = await agent.connect_servers()
         print(f"Connected servers: {connected}")
         if failed:
@@ -182,7 +223,7 @@ async def get_status(request):
     if startup_error:
         return JSONResponse({"error": startup_error, "connected_servers": [], "mcp_servers": []})
     if not agent:
-        return JSONResponse({"connected_servers": [], "mcp_servers": []})
+        return JSONResponse({"connected_servers": [], "mcp_servers": [], "provider_warning": provider_warning})
 
     connected_servers = list(agent.sessions.keys())
     mcp_servers_status = []
@@ -201,7 +242,10 @@ async def get_status(request):
 
     return JSONResponse({
         "connected_servers": connected_servers,
-        "mcp_servers": mcp_servers_status
+        "mcp_servers": mcp_servers_status,
+        "failed_servers": agent.failed_servers,
+        "provider_warning": provider_warning,
+        "tool_search": agent.execution_gateway.tool_registry.semantic_status(),
     })
 
 
@@ -234,10 +278,9 @@ def _should_emit_event_to_ui(event):
         return False
 
     # Router and worker lifecycle events are operational diagnostics, not actual tool calls.
+    # Real tool calls also come from agent "worker", so only the server field tells them apart.
     if event_type in {"tool_call_start", "tool_call_result", "tool_call_error"}:
-        agent_name = event.get("agent")
-        server_name = event.get("server")
-        if agent_name in {"router", "worker", "planner"} or server_name in {"router", "worker", "planner"}:
+        if event.get("server") in {"router", "worker", "planner"}:
             return False
 
     return True
@@ -272,19 +315,26 @@ async def stream_chat(request):
             yield {"data": json.dumps({"type": "request_error", "error": "Invalid JSON body"})}
         return EventSourceResponse(bad_req())
 
-    message = data.get("message", "").strip()
-    planning_mode = data.get("planning_mode", "AUTO").strip().upper()
+    data = data if isinstance(data, dict) else {}
+    message = str(data.get("message") or "").strip()
+    planning_mode = str(data.get("planning_mode") or "AUTO").strip().upper()
     if not message:
         async def empty_msg():
             yield {"data": json.dumps({"type": "request_error", "error": "Empty message"})}
         return EventSourceResponse(empty_msg())
 
+    if chat_lock.locked():
+        async def busy():
+            yield {"data": json.dumps({"type": "request_error", "error": "Jarvis is still working on another request."})}
+        return EventSourceResponse(busy())
+
     async def event_generator():
         try:
-            async for event in agent.chat_stream(message, planning_mode=planning_mode):
-                if not _should_emit_event_to_ui(event):
-                    continue
-                yield {"data": json.dumps(event)}
+            async with chat_lock:
+                async for event in agent.chat_stream(message, planning_mode=planning_mode):
+                    if not _should_emit_event_to_ui(event):
+                        continue
+                    yield {"data": json.dumps(event)}
         except Exception as exc:
             yield {"data": json.dumps({"type": "request_error", "error": str(exc)})}
             yield {"data": json.dumps({"type": "request_complete", "agent": "jarvis"})}
@@ -309,13 +359,20 @@ async def get_llm_config(request):
     GET /api/settings/llm
     Returns current provider/model config for all roles.
     """
-    from app.llm import MODEL_ROLES, get_model_config, provider_requires_api_key, supported_providers
+    from app.llm import (
+        MODEL_ROLES,
+        get_model_config,
+        provider_default_model,
+        provider_requires_api_key,
+        supported_providers,
+    )
     from app.llm.credentials import get_provider_api_key
     providers = {
         name: {
             "configured": not provider_requires_api_key(name) or bool(get_provider_api_key(name)),
             "requires_api_key": provider_requires_api_key(name),
             "local": not provider_requires_api_key(name),
+            "default_model": provider_default_model(name),
         }
         for name in supported_providers()
     }
@@ -384,7 +441,7 @@ async def set_provider_key(request):
     except Exception:
         return JSONResponse({"error": "Invalid JSON"}, status_code=400)
 
-    key = data.get("key", "").strip()
+    key = str(data.get("key") or "").strip()
     if not key:
         return JSONResponse({"error": "key must not be empty"}, status_code=400)
 
@@ -567,7 +624,7 @@ routes = [
 
 
 
-app = Starlette(routes=routes, lifespan=lifespan)
+app = Starlette(routes=routes, lifespan=lifespan, middleware=[Middleware(LocalOnlyMiddleware)])
 
 if __name__ == "__main__":
     uvicorn.run("app.server:app", host="127.0.0.1", port=8000, log_level="info")

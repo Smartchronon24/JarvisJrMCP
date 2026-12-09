@@ -23,7 +23,10 @@ class ToolsScreen {
 
     createToolCard(server) {
         const enabled = appState.isMcpEnabled(server.id);
-        const toolList = server.tools.map((t) => `<li>${t}</li>`).join('');
+        const escape = (text) => String(text).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+        const toolList = server.tools.map((t) => `<li>${escape(t)}</li>`).join('');
+        const label = !server.connected ? 'Not connected' : enabled ? 'Connected' : 'Turned off';
+        const healthy = server.connected && enabled;
 
         return `
             <div class="tool-overview-card">
@@ -32,9 +35,9 @@ class ToolsScreen {
                         <h3>${server.icon} ${server.name}</h3>
                         <p>${server.description}</p>
                     </div>
-                    <div class="tool-status-badge ${!enabled ? 'disconnected' : ''}">
-                        <span class="status-dot ${enabled ? 'completed' : 'failed'}"></span>
-                        <span>${enabled ? 'Connected' : 'Disconnected'}</span>
+                    <div class="tool-status-badge ${!healthy ? 'disconnected' : ''}" title="${escape(server.error || '')}">
+                        <span class="status-dot ${healthy ? 'completed' : 'failed'}"></span>
+                        <span>${label}</span>
                     </div>
                 </div>
                 <div class="tool-count">

@@ -254,22 +254,30 @@ class AppState {
             if (statusRes.ok) {
                 const status = await statusRes.json();
                 // Map the connected MCPs and their tools
-                this.mcpServers = this.mcpServers.map(server => {
+                const failed = status.failed_servers || {};
+                const known = new Set(this.mcpServers.map(server => server.id));
+                const extra = status.mcp_servers
+                    .filter(s => !known.has(s.id))
+                    .map(s => ({ id: s.id, name: s.id, description: 'MCP server', icon: '🔧' }));
+                this.mcpServers = [...this.mcpServers, ...extra].map(server => {
                     const backendServer = status.mcp_servers.find(s => s.id === server.id);
-                    if (backendServer) {
-                        return {
-                            ...server,
-                            connected: true,
-                            tools: backendServer.tools
-                        };
-                    } else {
-                        return {
-                            ...server,
-                            connected: false,
-                            tools: []
-                        };
-                    }
+                    return {
+                        ...server,
+                        connected: Boolean(backendServer),
+                        tools: backendServer ? backendServer.tools : [],
+                        error: failed[server.id] || null,
+                    };
                 });
+
+                // The backend decides what is enabled; this browser's saved copy can be out of date.
+                const policyRes = await fetch('/api/settings/mcp');
+                if (policyRes.ok) {
+                    const policy = await policyRes.json();
+                    Object.entries(policy).forEach(([id, enabled]) => {
+                        this.settings.mcp[id] = enabled;
+                        this.saveSetting('mcp', id, enabled);
+                    });
+                }
                 this.notify('mcp_status_changed', this.mcpServers);
             }
         } catch (e) {

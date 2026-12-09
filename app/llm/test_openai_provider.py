@@ -387,3 +387,34 @@ def test_every_listed_provider_can_be_created(name):
 def test_unknown_provider_is_rejected():
     with pytest.raises(ValueError, match="Unsupported LLM provider"):
         get_provider("nope")
+
+
+def test_long_chats_are_limited_and_keep_the_system_prompt(monkeypatch):
+    monkeypatch.setenv("JARVIS_MAX_HISTORY_MESSAGES", "4")
+    history = [{"role": "system", "content": "s"}]
+    for i in range(10):
+        history += [{"role": "user", "content": f"q{i}"}, {"role": "assistant", "content": f"a{i}"}]
+    sent = to_openai_messages(history)
+    assert sent[0]["content"] == "s"
+    assert [m["content"] for m in sent[1:]] == ["q8", "a8", "q9", "a9"]
+    assert validate_transcript(sent) is None
+
+
+def test_only_older_tool_results_are_shortened(monkeypatch):
+    monkeypatch.setenv("JARVIS_MAX_OLD_TOOL_RESULT_CHARS", "10")
+    call = {"role": "assistant", "tool_calls": [{"function": {"name": "t", "arguments": {}}}]}
+    sent = to_openai_messages([
+        {"role": "user", "content": "first"}, call, {"role": "tool", "content": "o" * 50},
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "second"}, call, {"role": "tool", "content": "n" * 50},
+    ])
+    results = [m["content"] for m in sent if m["role"] == "tool"]
+    assert "Older result shortened" in results[0] and results[1] == "n" * 50
+    assert validate_transcript(sent) is None
+
+
+def test_rejected_key_gives_a_clear_error_without_echoing_it(api, provider):
+    api.error = (401, "Incorrect API key provided: abc123")
+    with pytest.raises(ProviderError) as caught:
+        provider.chat(model="m", messages=[{"role": "user", "content": "hi"}])
+    assert "rejected" in str(caught.value) and "abc123" not in str(caught.value)

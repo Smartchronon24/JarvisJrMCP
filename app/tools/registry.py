@@ -31,6 +31,8 @@ responsible for all MCP connections and tool calls.
 
 from __future__ import annotations
 
+import time
+
 import logging
 import re
 from pathlib import Path
@@ -591,6 +593,20 @@ class ToolRegistry:
             enabled_only=enabled_only,
             available_only=available_only,
         )
+
+    def semantic_status(self) -> dict[str, object]:
+        """Say whether tool search is really hybrid right now, for the UI."""
+        from app.tools import semantic
+
+        total = len(self.get_tools())
+        index = getattr(self, "semantic_index", None)
+        indexed = len(index.indexed_tool_names) if index else 0
+        down = any(time.monotonic() < until for until in semantic._embedding_outages.values())
+        return {
+            "mode": "keyword" if down or not indexed else "hybrid",
+            "indexed": indexed,
+            "total": total,
+        }
 
     def search_tools_by_group(
         self,

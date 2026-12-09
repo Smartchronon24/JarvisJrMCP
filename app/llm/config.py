@@ -29,6 +29,14 @@ _PROVIDERS: dict[str, tuple[str, str, bool]] = {
 _PROVIDER_ALIASES = {"gpt": "openai", "claude": "anthropic"}
 
 
+# What the settings page offers first when a provider is chosen.
+_DEFAULT_MODELS = {"openai": "gpt-6-luna", "openrouter": "openai/gpt-6-luna"}
+
+
+def provider_default_model(provider: str) -> str:
+    return _DEFAULT_MODELS.get(provider, "")
+
+
 def supported_providers() -> tuple[str, ...]:
     return tuple(_PROVIDERS)
 

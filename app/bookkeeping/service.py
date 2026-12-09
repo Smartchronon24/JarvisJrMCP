@@ -13,6 +13,7 @@ Hard Task additions:
 """
 
 import sqlite3
+import time
 import logging
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -169,6 +170,25 @@ class BookkeepingService:
     # ---------------------------------------------------------------------------
     # Recording Functions (Non-blocking / Defensive)
     # ---------------------------------------------------------------------------
+
+    def record_llm_response(self, role: str, provider: str, model: str, response: Any, started: float) -> None:
+        """Record one finished LLM call. Bookkeeping must never break the call it describes."""
+        try:
+            prompt = getattr(response, "prompt_eval_count", None)
+            completion = getattr(response, "eval_count", None)
+            both = isinstance(prompt, int) and isinstance(completion, int)
+            self.record_llm_usage(
+                model=model,
+                role=role,
+                provider=provider,
+                success=True,
+                prompt_tokens=prompt if both else None,
+                completion_tokens=completion if both else None,
+                total_tokens=prompt + completion if both else None,
+                duration_ms=int((time.time() - started) * 1000),
+            )
+        except Exception as exc:
+            logger.warning("Could not record %s LLM usage: %s", role, exc)
 
     def record_llm_usage(
         self,

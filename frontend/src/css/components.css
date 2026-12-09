@@ -146,6 +146,10 @@
 .message {
     display: flex;
     gap: var(--spacing-md);
+}
+
+/* Only a message that just appeared: the chat is redrawn for every streamed chunk. */
+.message.enter {
     animation: slideIn var(--transition-normal);
 }
 
@@ -1255,7 +1259,7 @@ input[type="radio"], input[type="checkbox"] {
 .llm-role-card { padding: var(--spacing-md); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .llm-role-card h3 { margin: 0 0 var(--spacing-md); }
 .api-key-list { margin-top: var(--spacing-lg); }
-.api-key-row { display: grid; grid-template-columns: 80px minmax(0, 1fr) 100px; align-items: center; gap: var(--spacing-sm); margin-top: var(--spacing-sm); }
+.api-key-row { display: grid; grid-template-columns: 110px minmax(0, 1fr) 100px; align-items: center; gap: var(--spacing-sm); margin-top: var(--spacing-sm); }
 .api-key-row .input-field { min-width: 0; }
 .key-status { color: var(--text-tertiary); font-size: var(--text-xs); }
 .llm-actions { display: flex; justify-content: flex-end; }

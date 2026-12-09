@@ -6,14 +6,14 @@ from app.server import app
 
 class TestB11UiMigration:
     def test_root_redirects_to_legacy_ui(self):
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1:8000") as client:
             response = client.get("/", follow_redirects=False)
 
         assert response.status_code in (302, 307)
         assert response.headers["location"] == "/html/index.html"
 
     def test_legacy_ui_and_assets_are_served(self):
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1:8000") as client:
             page = client.get("/html/index.html")
             stylesheet = client.get("/css/style.css")
 
@@ -22,14 +22,14 @@ class TestB11UiMigration:
         assert stylesheet.status_code == 200
 
     def test_claudex_studio_remains_available(self):
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1:8000") as client:
             response = client.get("/claudex-studio/index.html")
 
         assert response.status_code == 200
         assert "Claudex Studio" in response.text
 
     def test_legacy_alias_redirects_to_legacy_ui(self):
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1:8000") as client:
             response2 = client.get("/legacy/index.html", follow_redirects=False)
 
         assert response2.status_code in (302, 307)

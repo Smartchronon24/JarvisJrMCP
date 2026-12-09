@@ -43,6 +43,7 @@ class ChatInterface {
 
         // Hard 14: Fetch live model config from backend on startup
         this._loadModelInfo();
+        window.addEventListener('llm-settings-saved', () => this._loadModelInfo());
     }
 
     // -------------------------------------------------------------------------
@@ -50,14 +51,32 @@ class ChatInterface {
     // -------------------------------------------------------------------------
     async _loadModelInfo() {
         try {
-            const res = await fetch('/api/settings/llm');
-            if (!res.ok) return;
-            const cfg = await res.json();
+            const [cfgRes, statusRes] = await Promise.all([fetch('/api/settings/llm'), fetch('/api/status')]);
+            if (!cfgRes.ok) return;
+            const cfg = await cfgRes.json();
+            const status = statusRes.ok ? await statusRes.json() : {};
             const el = document.getElementById('header-model-info');
             if (!el) return;
-            const router = cfg.router?.model || '—';
-            const worker = cfg.worker?.model || '—';
-            el.textContent = `Router: ${router} · Worker: ${worker}`;
+
+            const problems = [];
+            const providers = new Set(
+                ['router', 'planner', 'worker', 'selector', 'default'].map((role) => cfg[role]?.provider)
+            );
+            providers.forEach((provider) => {
+                if (cfg.providers?.[provider] && !cfg.providers[provider].configured) {
+                    problems.push(`No API key for ${provider}`);
+                }
+            });
+            if (status.error) problems.push(status.error);
+            if (status.provider_warning) problems.push(status.provider_warning);
+            if (status.tool_search?.mode === 'keyword') problems.push('Semantic tool search is off (is Ollama running?)');
+
+            const search = status.tool_search ? ` · Tool search: ${status.tool_search.mode}` : '';
+            el.textContent = `Worker: ${cfg.worker?.model || '—'}${search}`
+                + (problems.length ? ` · ⚠ ${problems.join('; ')}` : '');
+            el.title = `Router: ${cfg.router?.model} · Planner: ${cfg.planner?.model} · Selector: ${cfg.selector?.model} · Fallback: ${cfg.default?.model}`;
+            const dot = el.parentElement?.querySelector('.dot');
+            if (dot) dot.style.background = problems.length ? '#f59e0b' : '';
         } catch (e) {
             // Silently fail — server may still be starting
         }
@@ -310,6 +329,9 @@ class ChatInterface {
                 break;
 
             case 'request_complete':
+                if (event.cancelled && !assistantMsg.content) {
+                    assistantMsg.content = 'Stopped.';
+                }
                 this.renderConversation();
                 // Hard 11: Pin the pipeline permanently after completion — don't auto-dismiss
                 this.currentPipeline = null;
@@ -669,9 +691,12 @@ class ChatInterface {
         const avatar = isUser ? 'You' : 'J';
         const time = this.formatTime(message.timestamp);
         const formattedContent = this.formatContent(message.content);
+        this.seenMessages ??= new Set();
+        const enter = this.seenMessages.has(message) ? '' : ' enter';
+        this.seenMessages.add(message);
 
         return `
-            <div class="message ${message.role}">
+            <div class="message ${message.role}${enter}">
                 <div class="message-avatar">${avatar}</div>
                 <div class="message-content">
                     <div class="message-bubble">
@@ -688,10 +713,13 @@ class ChatInterface {
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;')
             .replace(/\n/g, '<br>')
             .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
             .replace(/\*(.*?)\*/g, '<em>$1</em>')
-            .replace(/\[(.*?)\]\((.*?)\)/g, '<a href="$2" target="_blank">$1</a>')
+            // Replies can quote web pages, so only ordinary links become clickable.
+            .replace(/\[(.*?)\]\(((?:https?:\/\/|mailto:).*?)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
             .replace(/`(.*?)`/g, '<code>$1</code>')
             .replace(/^- (.*?)$/gm, '<li>$1</li>')
             .replace(/(<li>.*?<\/li>)/s, '<ul>$1</ul>');

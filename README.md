@@ -89,7 +89,9 @@ User Request → Router → Discovery → Selection → Tool Snapshot → Worker
 | `messaging` | WhatsApp | Read, search, and send WhatsApp messages. |
 | `filesystem` | Filesystem | Local file reads, writes, directory listings, and edits. |
 | `memory` | Memory | Long-term knowledge graph node creation and querying. |
-| `terminal` | Terminal | Command-line execution within safe boundaries. |
+| `terminal` | Terminal | Command-line execution. Off by default: uncomment it in `config/settings.py` to use it. |
+
+The filesystem server can only reach `data/FilesystemMCP`. To give it another folder, change its path in `config/settings.py`.
 
 ---
 
@@ -147,7 +149,8 @@ JarvisMCP/
 ### 1. Prerequisites
 
 * **Python 3.10+** (Python 3.14 supported)
-* **Node.js** (optional, required if invoking npm-installed CLIs like Claude Code or Copilot CLI)
+* **Node.js** (required: the filesystem, memory, browser and web search MCP servers run through `npx`)
+* **Ollama** with `nomic-embed-text` (for semantic tool search; without it, search falls back to keywords)
 * **uv** (recommended Python package installer)
 
 ### 2. Environment Setup
@@ -215,15 +218,42 @@ python -m scripts.set_llm openrouter openai/gpt-6-luna
 python -m scripts.set_llm --show
 ```
 
+You can also do this on the Settings page, which covers all five roles and API keys and
+applies from the next request without a restart. Saved settings override the defaults, so a
+role set to another provider stays there until you change it.
+
 Add `--role worker` to change one role. Roles are `default`, `router`, `planner`, `worker`
 and `selector`. To add another OpenAI-compatible service, subclass
 `OpenAICompatibleProvider` in `app/llm/openai.py` and add it to `_PROVIDERS` in
 `app/llm/config.py`.
 
+## Checking it in the UI
+
+- **Header:** shows the worker model and whether tool search is `hybrid` or `keyword`. A warning
+  appears there for a missing API key, an unreachable provider or Ollama being down.
+- **Tools page:** shows which MCP servers really connected. Hover over a failed server's badge
+  for the reason.
+- **Activity page:** lists every tool call with its arguments and result.
+- **Usage page:** includes the planner, router, selector and worker calls.
+
+MCP servers switched off in Settings stay off after a restart (`data/mcp_policy.json`).
+
+Third-party MCP servers receive only their own API key. The server accepts browser requests
+from local pages only, so other websites can't drive Jarvis.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `JARVIS_MAX_HISTORY_MESSAGES` | `60` | Most recent messages sent to the model |
+| `JARVIS_MAX_OLD_TOOL_RESULT_CHARS` | `4000` | Size limit for tool results from earlier turns |
+| `JARVIS_MAX_TOOL_RESULT_CHARS` | `20000` | Size limit for tool results in the current turn |
+
 ## Hybrid tool retrieval
 
-Tool discovery combines the top 5 semantic matches from a Qdrant index with the top 5
-deterministic matches. Embeddings run locally through Ollama, so pull the model once:
+Each capability the router picks gets its own search, so a request spanning several (search
+the web, then send on WhatsApp) keeps tools from all of them. Each search combines the top 5
+semantic matches from a Qdrant index with the top 5 deterministic matches, and the selector
+model narrows the result to what the worker gets. Embeddings run locally through Ollama, so
+pull the model once:
 
 ```
 ollama pull nomic-embed-text

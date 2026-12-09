@@ -62,6 +62,19 @@ def _parse_tool_key(tool_key: str):
 # Core agent
 # ---------------------------------------------------------------------------
 
+_STREAM_END = object()
+
+
+async def _stream_chunks(response):
+    """Read a provider's blocking stream without freezing the server between chunks."""
+    chunks = iter(response)
+    while True:
+        chunk = await asyncio.to_thread(next, chunks, _STREAM_END)
+        if chunk is _STREAM_END:
+            return
+        yield chunk
+
+
 class JarvisAgent:
     def __init__(self):
         model_config = get_model_config("default")
@@ -89,6 +102,11 @@ class JarvisAgent:
             self.state_store.append_message(
                 ConversationMessage(self.shared_session.conversation_id, "system", SYSTEM_PROMPT)
             )
+        # A saved chat keeps its messages but always uses the current system prompt.
+        if self.conversation[0].get("role") == "system":
+            self.conversation[0]["content"] = SYSTEM_PROMPT
+        self.failed_servers: dict[str, str] = {}
+        self._mcp_policy_path = Path(os.environ.get("JARVIS_MCP_POLICY", "data/mcp_policy.json"))
         self._exit_stack = AsyncExitStack()
         self._cancel_requested = False  # set True to stop current generation
 
@@ -144,7 +162,19 @@ class JarvisAgent:
     # MCP enable/disable policy
     # ------------------------------------------------------------------
 
-    def set_mcp_enabled(self, server_name: str, enabled: bool):
+    def _disabled_mcps(self) -> set[str]:
+        try:
+            return set(json.loads(self._mcp_policy_path.read_text(encoding="utf-8")).get("disabled", []))
+        except (OSError, ValueError, AttributeError, TypeError):
+            return set()
+
+    def _save_mcp_policy(self, server_name: str, enabled: bool) -> None:
+        disabled = self._disabled_mcps()
+        (disabled.discard if enabled else disabled.add)(server_name)
+        self._mcp_policy_path.parent.mkdir(parents=True, exist_ok=True)
+        self._mcp_policy_path.write_text(json.dumps({"disabled": sorted(disabled)}), encoding="utf-8")
+
+    def set_mcp_enabled(self, server_name: str, enabled: bool, save: bool = True):
         """
         Enable or disable an MCP server at runtime.
         This is the authoritative policy layer — disabled MCPs have their
@@ -157,6 +187,8 @@ class JarvisAgent:
             self.enabled_mcps.discard(server_name)
         # TR-1: keep registry in sync with runtime policy
         tool_registry.set_server_enabled(server_name, enabled)
+        if save:
+            self._save_mcp_policy(server_name, enabled)
 
     def get_active_tools(self) -> list[dict]:
         """
@@ -268,6 +300,7 @@ class JarvisAgent:
             except Exception as exc:
                 print(f"  [ERROR] Failed to start '{server_name}': {exc}")
                 failed.append(server_name)
+                self.failed_servers[server_name] = str(exc) or type(exc).__name__
                 # TR-1: mark any pre-existing registry entries as unavailable
                 tool_registry.set_server_available(server_name, False)
 
@@ -292,6 +325,11 @@ class JarvisAgent:
 
         # All connected servers are enabled by default
         self.enabled_mcps = set(connected)
+
+        # Keep what the user switched off switched off across restarts.
+        for server_name in self._disabled_mcps():
+            if server_name in self.enabled_mcps:
+                self.set_mcp_enabled(server_name, False, save=False)
 
         return connected, failed
 
@@ -387,7 +425,8 @@ class JarvisAgent:
         while True:
             tools_payload = self.get_active_tools()
             try:
-                response = self.provider.chat(
+                response = await asyncio.to_thread(
+                    self.provider.chat,
                     model=self.model,
                     messages=self.conversation,
                     tools=tools_payload,
@@ -399,7 +438,8 @@ class JarvisAgent:
                 if not exc.supports_tools and tools_payload:
                     print("  [LLM] Model does not support tools — retrying without tool definitions.")
                     try:
-                        response = self.provider.chat(
+                        response = await asyncio.to_thread(
+                            self.provider.chat,
                             model=self.model,
                             messages=self.conversation,
                             tools=None,
@@ -418,7 +458,7 @@ class JarvisAgent:
             if LLM_STREAM:
                 # Streaming: iterate over chunks
                 try:
-                    for chunk in response:
+                    async for chunk in _stream_chunks(response):
                         if chunk.message.content:
                             if first_reply and not tool_calls:
                                 print("\nJarvis: ", end="", flush=True)
@@ -496,11 +536,15 @@ class JarvisAgent:
 
         while loop_index < MAX_LOOPS:
             loop_index += 1
+            if self._cancel_requested:
+                yield {"type": "request_complete", "agent": "jarvis", "cancelled": True}
+                return
             tools_payload = self.get_active_tools()
             print(f"[JARVIS] Available tools for fallback: {[t['function']['name'] for t in tools_payload] if tools_payload else []}")
 
             try:
-                response = self.provider.chat(
+                response = await asyncio.to_thread(
+                    self.provider.chat,
                     model=self.model,
                     messages=self.conversation,
                     tools=tools_payload,
@@ -509,7 +553,8 @@ class JarvisAgent:
             except ProviderError as exc:
                 if not exc.supports_tools and tools_payload:
                     try:
-                        response = self.provider.chat(
+                        response = await asyncio.to_thread(
+                            self.provider.chat,
                             model=self.model,
                             messages=self.conversation,
                             tools=None,
@@ -529,13 +574,12 @@ class JarvisAgent:
             tool_calls = []
             emitted_assistant_start = False
 
-            self.clear_cancel()
             cancelled = False
             t0 = time.time()
             p_tokens, c_tokens = None, None
 
             try:
-                for chunk in response:
+                async for chunk in _stream_chunks(response):
                     if self._cancel_requested:
                         cancelled = True
                         break
@@ -702,6 +746,12 @@ class JarvisAgent:
         print("[JARVIS] New request")
         print(f"[JARVIS] User: {user_message!r}")
 
+        self.clear_cancel()
+        # Settings changes apply to the next request, including the fallback path.
+        default_config = get_model_config("default")
+        self.model = default_config.model
+        self.provider = get_provider(default_config.provider)
+
         self._append_message({"role": "user", "content": user_message})
         yield {"type": "request_start", "agent": "jarvis"}
 
@@ -719,7 +769,7 @@ class JarvisAgent:
             planner_result = None
         else:
             try:
-                planner_result = planner.plan(user_message)
+                planner_result = await asyncio.to_thread(planner.plan, user_message)
                 if planner_result:
                     print(f"[PLANNER] Goal: {planner_result.goal}")
                     print(f"[PLANNER] Steps: {planner_result.steps}")
@@ -781,6 +831,10 @@ class JarvisAgent:
         # Step 3: Map snapshot back to provider-formatted tools using tool_map.
         #         (MCP execution paths remain completely unchanged)
         # -----------------------------------------------------------------------
+        if self._cancel_requested:
+            yield {"type": "request_complete", "agent": "jarvis", "cancelled": True}
+            return
+
         requested_caps = decision.get("capabilities", [])
         resolved_servers: set[str] = set()
         for cap in requested_caps:
@@ -821,7 +875,8 @@ class JarvisAgent:
                 candidate_snapshot = ToolSnapshot(tools=candidates)
             else:
                 candidate_snapshot = ToolSnapshot(tools=discovered_tools)
-        selected_names = selector.select(
+        selected_names = await asyncio.to_thread(
+            selector.select,
             search_query,
             candidates=candidate_snapshot.tools,
         )
@@ -879,6 +934,9 @@ class JarvisAgent:
 
         while loop_index < MAX_LOOPS:
             loop_index += 1
+            if self._cancel_requested:
+                yield {"type": "request_complete", "agent": "jarvis", "cancelled": True}
+                return
             # Medium 3 / Hard 1: use ONLY the Worker's restricted tool list
             tools_payload = allowed_tools if allowed_tools else None
 
@@ -887,7 +945,7 @@ class JarvisAgent:
                 {"role": "system", "content": self.conversation[0]["content"] + "\n\n" + worker_sys_prompt}
             ]
             scoped_conversation.extend(self.conversation[1:])
-            if tool_retry_attempted:
+            if tool_retry_attempted and first_worker_turn:
                 scoped_conversation.append({
                     "role": "user",
                     "content": (
@@ -900,7 +958,8 @@ class JarvisAgent:
             # --- Call the LLM (stream=True for real-time token delivery) ---
             tools_supported = bool(tools_payload)
             try:
-                response = worker.provider.chat(
+                response = await asyncio.to_thread(
+                    worker.provider.chat,
                     model=worker.model,
                     messages=scoped_conversation,
                     tools=tools_payload,
@@ -910,7 +969,8 @@ class JarvisAgent:
                 if not exc.supports_tools and tools_payload:
                     tools_supported = False
                     try:
-                        response = worker.provider.chat(
+                        response = await asyncio.to_thread(
+                            worker.provider.chat,
                             model=worker.model,
                             messages=scoped_conversation,
                             tools=None,
@@ -932,13 +992,12 @@ class JarvisAgent:
             buffered_first_turn = first_worker_turn
 
             # --- Consume the streaming response synchronously (provider clients are sync) ---
-            self.clear_cancel()  # reset at start of each LLM call
             cancelled = False
             t0 = time.time()
             p_tokens, c_tokens = None, None
 
             try:
-                for chunk in response:
+                async for chunk in _stream_chunks(response):
                     if self._cancel_requested:
                         cancelled = True
                         break
@@ -1007,14 +1066,17 @@ class JarvisAgent:
                     print("[WORKER] No tool call on delegated request; retrying with tool-use instruction.")
                     continue
 
-                error_msg = (
-                    "The worker did not call any available tools, so this request could not be completed. "
-                    "Please retry."
-                )
-                print(f"[WORKER] {error_msg}")
-                yield {"type": "request_error", "agent": "jarvis", "error": error_msg}
-                yield {"type": "request_complete", "agent": "jarvis"}
-                return
+                # Asked twice and it still answered in words, usually a question back to the
+                # user ("which number?"). Show that. Only a blank reply is a failure.
+                if not content.strip():
+                    error_msg = (
+                        "The worker did not call any available tools, so this request could not be completed. "
+                        "Please retry."
+                    )
+                    print(f"[WORKER] {error_msg}")
+                    yield {"type": "request_error", "agent": "jarvis", "error": error_msg}
+                    yield {"type": "request_complete", "agent": "jarvis"}
+                    return
 
             if buffered_first_turn:
                 first_worker_turn = False
@@ -1045,6 +1107,8 @@ class JarvisAgent:
                 self._append_message(assistant_entry)
 
                 for tc in tool_calls:
+                    if self._cancel_requested:
+                        break  # Stop pressed: don't run the tools still waiting.
                     scoped_name = tc.function.name
                     arguments = tc.function.arguments or {}
                     parts = scoped_name.split("__", 1)
@@ -1123,6 +1187,10 @@ class JarvisAgent:
 
             # --- Plain assistant reply, loop ends ---
             reply = content.strip()
+            if not reply:
+                yield {"type": "request_error", "agent": "jarvis", "error": "The model returned an empty reply. Please retry."}
+                yield {"type": "request_complete", "agent": "jarvis"}
+                return
             self._append_message({"role": "assistant", "content": reply})
 
             if emitted_assistant_start:

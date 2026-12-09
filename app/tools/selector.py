@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import abc
 import json
+import time
 import logging
 import os
 import re
@@ -369,8 +370,11 @@ def _format_tools_block(candidates: list[ToolMetadata]) -> str:
 
 
 # A tool that cannot work alone, and the tool it depends on. A model asked for the
-# minimal set can't see this from the descriptions: observations need an existing entity.
-_PREREQUISITES = {"memory__add_observations": "memory__create_entities"}
+# minimal set can't see this from the descriptions: each of these needs something to exist.
+_PREREQUISITES = {
+    "memory__add_observations": "memory__create_entities",
+    "filesystem__edit_file": "filesystem__write_file",
+}
 
 
 def _with_prerequisites(names: list[str], valid_names: set[str]) -> list[str]:
@@ -573,6 +577,7 @@ class LLMToolSelector(ToolSelectionStrategy):
         logger.debug("[SELECTOR:llm] Calling %s/%s for tool selection.",
                      model_cfg.provider, model_cfg.model)
 
+        started = time.time()
         try:
             response = provider.chat(
                 model=model_cfg.model,
@@ -589,6 +594,11 @@ class LLMToolSelector(ToolSelectionStrategy):
                 tools=None,
                 stream=False,
             )
+
+        from app.bookkeeping.service import bookkeeping_service
+        bookkeeping_service.record_llm_response(
+            "selector", getattr(provider, "name", model_cfg.provider), model_cfg.model, response, started
+        )
 
         # Handle both streaming and non-streaming responses
         if hasattr(response, "__iter__") and not hasattr(response, "message"):

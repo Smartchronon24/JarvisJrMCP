@@ -32,10 +32,12 @@ async def startup() -> None:
     This mirrors the logic in ``app.server`` but without any UI side‑effects.
     """
     global agent, startup_error
-    if not validate_provider():
-        startup_error = "The configured LLM provider is not reachable or the requested model is not available."
-        print(f"[FATAL] {startup_error}")
-        return
+    # The gateway only runs tools, so an unreachable LLM provider must not stop it.
+    try:
+        if not validate_provider():
+            print("[WARNING] The default LLM provider is not reachable.")
+    except ValueError as exc:
+        print(f"[WARNING] {exc}")
     agent = JarvisAgent()
     try:
         connected, failed = await agent.connect_servers()

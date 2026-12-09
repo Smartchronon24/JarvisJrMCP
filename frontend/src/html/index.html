@@ -86,7 +86,7 @@
                             <h1>Jarvis</h1>
                             <div class="model-info">
                                 <span class="dot online-dot"></span>
-                                <span id="header-model-info">Ollama: GPT-OSS:120b-cloud</span>
+                                <span id="header-model-info">Loading…</span>
                             </div>
                         </div>
                         <div class="header-right" style="display: flex; gap: 10px; align-items: center;">
@@ -371,7 +371,7 @@
                                 </div>
                                 <span class="settings-status" id="llm-status" role="status" aria-live="polite"></span>
                             </div>
-                            <p class="settings-note">Ollama is local and requires no API key. Changes apply to future requests after saving.</p>
+                            <p class="settings-note">Every role can use a different provider and model. Ollama is local and needs no API key. Tool search embeddings always use local Ollama. Changes apply to the next request.</p>
                             <div class="llm-role-grid">
                                 <div class="llm-role-card">
                                     <h3>Router</h3>
@@ -404,6 +404,30 @@
                                     <div class="settings-group">
                                         <label for="worker-model">Model</label>
                                         <select id="worker-model" class="input-field llm-model-select"></select>
+                                    </div>
+                                </div>
+                            </div>
+                                <div class="llm-role-card">
+                                    <h3>Tool selector</h3>
+                                    <div class="settings-group">
+                                        <label for="selector-provider">Provider</label>
+                                        <select id="selector-provider" class="input-field llm-provider-select"></select>
+                                    </div>
+                                    <div class="settings-group">
+                                        <label for="selector-model">Model</label>
+                                        <select id="selector-model" class="input-field llm-model-select"></select>
+                                    </div>
+                                </div>
+                            </div>
+                                <div class="llm-role-card">
+                                    <h3>Fallback (default)</h3>
+                                    <div class="settings-group">
+                                        <label for="default-provider">Provider</label>
+                                        <select id="default-provider" class="input-field llm-provider-select"></select>
+                                    </div>
+                                    <div class="settings-group">
+                                        <label for="default-model">Model</label>
+                                        <select id="default-model" class="input-field llm-model-select"></select>
                                     </div>
                                 </div>
                             </div>

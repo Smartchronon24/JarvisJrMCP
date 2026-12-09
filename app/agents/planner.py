@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import logging
 import os
 import re
@@ -101,10 +102,15 @@ User request:
     def plan(self, user_message: str) -> PlannerResult | None:
         logger.info("[PLANNER] Starting | Model: %s", self.model)
         try:
+            started = time.time()
             response = self.provider.chat(
                 model=self.model,
                 messages=[{"role": "user", "content": self._build_prompt(user_message)}],
                 response_format="json",
+            )
+            from app.bookkeeping.service import bookkeeping_service
+            bookkeeping_service.record_llm_response(
+                "planner", self.provider.name, self.model, response, started
             )
             content = getattr(getattr(response, "message", None), "content", None)
             if not isinstance(content, str) or not content.strip():
