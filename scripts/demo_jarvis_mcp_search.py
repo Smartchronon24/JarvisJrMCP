@@ -7,7 +7,7 @@ Steps to run:
 2️⃣ Install the required Python packages (once):
    `pip install -r requirements.txt`
 3️⃣ Run the script:
-   `python demo_jarvis_mcp_search.py`
+   `python -m scripts.demo_jarvis_mcp_search`
 
 The script registers a couple of sample tools in a temporary ToolRegistry, creates a mock execution gateway, and then:
 * Searches for tools matching a natural‑language query.
