@@ -39,15 +39,25 @@ from app.tools import (
 def _forbid_network_and_live_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail immediately if any test attempts a network socket or live Ollama call."""
 
-    def _blocked_connect(*args, **kwargs):
-        raise AssertionError(f"Network socket calls are forbidden in offline tests: {args}")
+    real_connect = socket.socket.connect
+
+    def _blocked_connect(self, address, *args, **kwargs):
+        # On Windows asyncio builds its internal wake-up pipe over loopback.
+        if isinstance(address, tuple) and address[0] == "127.0.0.1" and args == () and not kwargs:
+            if getattr(address, "__class__", None) is tuple and address[1] != 11434:
+                return real_connect(self, address)
+        raise AssertionError(f"Network socket calls are forbidden in offline tests: {address}")
 
     class _BlockedOllamaClient:
         def __init__(self, *args, **kwargs):
             raise AssertionError("Live ollama.Client instantiation is forbidden in offline tests.")
 
     monkeypatch.setattr(socket.socket, "connect", _blocked_connect)
-    monkeypatch.setattr(socket, "create_connection", _blocked_connect)
+    monkeypatch.setattr(
+        socket,
+        "create_connection",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError(f"Network calls are forbidden: {a}")),
+    )
     monkeypatch.setattr("ollama.Client", _BlockedOllamaClient)
 
 
@@ -639,20 +649,23 @@ def test_ollama_embedder_uses_nomic_embed_text_without_online_check():
     mock_client.list.assert_not_called()
 
 
-def test_validate_provider_does_not_check_ollama_models_online(monkeypatch: pytest.MonkeyPatch):
-    """Startup provider validation must not probe whether Ollama models are online."""
+def test_validate_provider_still_checks_the_chat_model(monkeypatch: pytest.MonkeyPatch):
+    """Embeddings never probe models, but startup still validates the chat model."""
     from app.agents.ollama_agent import validate_provider
     from app.llm.config import ModelConfig
 
     mock_provider = MagicMock()
     mock_provider.name = "ollama"
-    mock_provider.list_models.side_effect = AssertionError("Must not call list_models() for Ollama!")
+    mock_provider.list_models.return_value = ["gpt-oss:120b-cloud"]
 
     monkeypatch.setattr("app.agents.ollama_agent.get_model_config", lambda role: ModelConfig("ollama", "gpt-oss:120b-cloud"))
     monkeypatch.setattr("app.agents.ollama_agent.get_provider", lambda name: mock_provider)
 
     assert validate_provider() is True
-    mock_provider.list_models.assert_not_called()
+    mock_provider.list_models.assert_called_once()
+
+    mock_provider.list_models.return_value = ["some-other-model"]
+    assert validate_provider() is False
 
 
 def test_startup_connect_servers_populates_qdrant_index_automatically(monkeypatch: pytest.MonkeyPatch):

@@ -51,6 +51,9 @@ from app.tools.models import ToolMetadata
 logger = logging.getLogger("jarvis.tool_selector")
 
 MAX_SELECTED_TOOLS = max(1, int(os.getenv("JARVIS_MAX_SELECTED_TOOLS", "15")))
+# When the LLM selector is unavailable, also keep this many top-ranked candidates,
+# so tools found only by semantic search survive the keyword-based fallback.
+FALLBACK_TOP_RANKED = 3
 
 
 # ---------------------------------------------------------------------------
@@ -478,7 +481,7 @@ class LLMToolSelector(ToolSelectionStrategy):
 
         if selected is None:
             logger.info("[SELECTOR:llm] Using deterministic fallback.")
-            return self._fallback.select(request, candidate_list, max_tools, runtime_state)
+            return self._fallback_select(request, candidate_list, max_tools, runtime_state)
 
         if selected == []:
             logger.info("[SELECTOR:llm] Model returned an explicit empty tool list (task requires no tools).")
@@ -487,7 +490,7 @@ class LLMToolSelector(ToolSelectionStrategy):
         selected = _validate_selected_tools(selected, valid_names)
         if not selected:
             logger.info("[SELECTOR:llm] Model returned no valid candidates from the discovered set.")
-            return self._fallback.select(request, candidate_list, max_tools, runtime_state)
+            return self._fallback_select(request, candidate_list, max_tools, runtime_state)
 
         # Enforce limit after validation
         selected = selected[:limit]
@@ -503,6 +506,19 @@ class LLMToolSelector(ToolSelectionStrategy):
     # ------------------------------------------------------------------ #
     # Internal                                                             #
     # ------------------------------------------------------------------ #
+
+    def _fallback_select(
+        self,
+        request: str,
+        candidates: list[ToolMetadata],
+        max_tools: int | None,
+        runtime_state: Mapping[str, object] | None,
+    ) -> List[str]:
+        """Run the fallback, then add the best-ranked candidates it did not keep."""
+        limit = max(1, max_tools if max_tools is not None else MAX_SELECTED_TOOLS)
+        picked = list(self._fallback.select(request, candidates, max_tools, runtime_state))
+        ranked = [meta.name for meta in candidates[:FALLBACK_TOP_RANKED]]
+        return (picked + [name for name in ranked if name not in picked])[:limit]
 
     def _select_via_llm(
         self,

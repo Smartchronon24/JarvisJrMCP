@@ -140,6 +140,12 @@ _GENERIC_SYNONYMS: dict[str, str] = {
     "extracts": "extract",
     "webpage": "url",
     "link": "url",
+    "open": "navigate",
+    "opens": "navigate",
+    "visit": "navigate",
+    "browse": "navigate",
+    "run": "execute",
+    "runs": "execute",
 }
 
 
@@ -254,12 +260,13 @@ def _analyze_query_intents(query: str) -> _QueryIntentSignals:
     )
 
     outbound_verbs = {
-        "send", "sends", "sending", "post", "posts", "posting",
-        "share", "shares", "sharing", "broadcast", "deliver",
-        "notify", "announce", "reply", "replies", "text", "ping",
+        "send", "sends", "sending", "posting", "sharing", "broadcast", "deliver",
+        "notify", "announce", "reply", "replies",
     }
+    ambiguous_verb = r"(?:post|share|text|ping)\b(?!\s+(?:office|file|files|editor|box|message|screen|my\s+screen))"
     outbound_message = (
         bool(outbound_verbs & words)
+        or bool(re.search(rf"(?:^\s*|\b(?:and|then|please|to)\s+){ambiguous_verb}", q_lower))
         or bool(
             re.search(
                 r"\b(?:drop|leave|put|write)\b.{0,35}\b(?:update|note|message|summary|announcement|comparison)\b",
@@ -276,6 +283,8 @@ def _analyze_query_intents(query: str) -> _QueryIntentSignals:
             r".{0,25}\b(?:message|messages|msg|msgs|conversation|conversations|interaction|history)\b",
             q_lower,
         )
+        # "what did alex say", but not "what did i tell you", which is about memory.
+        or re.search(r"\b(?:did|has)\s+(?!i\b|you\b)[a-z0-9_]+\s+(?:say|said|text|reply|write|tell)\b", q_lower)
     )
 
     group_words = {"group", "groups", "channel", "channels", "room", "rooms"}
@@ -285,7 +294,7 @@ def _analyze_query_intents(query: str) -> _QueryIntentSignals:
 
     explicit_contact_words = {
         "contact", "contacts", "person", "people", "friend",
-        "colleague", "phone", "number", "recipient",
+        "colleague", "phone", "recipient",
     }
     contact_target = (
         bool(explicit_contact_words & words)
@@ -313,14 +322,15 @@ def _analyze_query_intents(query: str) -> _QueryIntentSignals:
         "research", "researching", "investigate", "investigating", "explore", "exploring",
         "news", "breakthrough", "breakthroughs",
         "development", "developments", "trend", "trends", "topic", "topics",
-        "current", "online", "web", "internet",
+        "online", "web", "internet",
     }
+    current_affairs = bool(re.search(r"\bcurrent\s+(?:events?|news|prices?|state\s+of|trends?)\b", q_lower))
     recency_research = (
         bool({"latest", "recent", "today"} & words)
         and not read_messages
-        and not bool({"file", "files", "commit", "memory"} & words)
+        and not bool({"file", "files", "commit", "memory", "schedule", "calendar", "appointment"} & words)
     )
-    web_research = product_comparison or bool(research_words & words) or recency_research
+    web_research = product_comparison or bool(research_words & words) or current_affairs or recency_research
 
     has_file_ext = bool(re.search(r"\b\w+\.(?:md|txt|json|py|js|ts|csv|yaml|yml|log|toml|xml|html)\b", q_lower))
     local_file_words = {"file", "files", "folder", "folders", "directory", "directories", "disk", "path", "filesystem"}
@@ -337,6 +347,7 @@ def _analyze_query_intents(query: str) -> _QueryIntentSignals:
     terminal_words = {
         "terminal", "shell", "command", "commands", "cli", "bash", "sh",
         "pytest", "npm", "pip", "git", "script", "session", "stdout",
+        "run", "execute", "test", "tests", "server", "install", "build", "compile",
     }
     terminal_exec = bool(terminal_words & words) or bool(
         re.search(r"\b(?:run|execute)\s+(?:a\s+)?(?:python|node|shell|bash|command|test)", q_lower)
@@ -344,9 +355,14 @@ def _analyze_query_intents(query: str) -> _QueryIntentSignals:
 
     browser_words = {
         "browser", "playwright", "click", "fill", "navigate", "screenshot",
-        "snapshot", "dom", "tab", "login",
+        "snapshot", "dom", "tab", "login", "open", "visit", "browse",
+        "website", "webpage", "site", "page", "youtube",
     }
-    browser_ui = bool(browser_words & words)
+    browser_ui = (
+        bool(browser_words & words)
+        or bool(re.search(r"\bgo\s+to\b", q_lower))
+        or bool(re.search(r"\b[a-z0-9-]+\.(?:com|org|net|io|dev|ai)\b", q_lower))
+    )
 
     audio_voice = bool({"audio", "voice", "ogg", "mp3", "wav", "recording", "spoken"} & words)
     file_attachment = bool(
@@ -553,6 +569,14 @@ class DeterministicToolDiscovery(ToolDiscovery):
                 bonus += 14
                 matched_facets.append("intent:filesystem")
 
+        if signals.terminal_exec and "terminal_execution" in facets:
+            bonus += 14
+            matched_facets.append("intent:terminal")
+
+        if signals.browser_ui and "browser_automation" in facets:
+            bonus += 14
+            matched_facets.append("intent:browser")
+
         if signals.memory_access:
             if signals.destructive_delete and "delete_memory" in facets:
                 bonus += 18
@@ -593,6 +617,9 @@ class DeterministicToolDiscovery(ToolDiscovery):
             query_terms |= _tokenize(request.parameter_name)
 
         signals = _analyze_query_intents(request.query) if has_query else None
+        if signals is not None and not signals.outbound_message:
+            # "post" and "share" normalize to "send", but "blog post" is not a send request.
+            query_terms.discard("send")
         profiles: dict[str, SemanticToolProfile] = {}
         has_enabled_send_tool = False
         has_product_capable_tool = False
