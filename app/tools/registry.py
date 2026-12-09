@@ -592,6 +592,30 @@ class ToolRegistry:
             available_only=available_only,
         )
 
+    def search_tools_by_group(
+        self,
+        query: str,
+        server_groups: Iterable[Iterable[str]],
+        *,
+        enabled_only: bool = True,
+        available_only: bool = True,
+    ) -> list[ToolMetadata]:
+        """Search each group of servers separately and merge the results in order.
+
+        A request can span capabilities ("search the web and save it to a file"). In one
+        shared search, the capability with more tools or stronger wording fills every slot.
+        """
+        merged: dict[str, ToolMetadata] = {}
+        for servers in server_groups:
+            for tool in self.search_tools(
+                query,
+                servers=servers,
+                enabled_only=enabled_only,
+                available_only=available_only,
+            ):
+                merged.setdefault(tool.name, tool)
+        return list(merged.values())
+
     def retrieve_tools(
         self,
         query: str,

@@ -337,3 +337,23 @@ def test_selected_tool_brings_its_prerequisite_when_it_is_a_candidate():
         "memory__add_observations",
     ]
 
+
+def test_each_capability_keeps_its_tools_in_a_multi_capability_request():
+    from app.tools import ToolMetadata, ToolRegistry
+
+    def tool(server, name, description):
+        return ToolMetadata(
+            name=f"{server}__{name}", server=server, tool_name=name, capability="general",
+            description=description, input_schema={"type": "object", "properties": {}},
+        )
+
+    web = [tool("web", f"search_{i}", "Search the web for pages about a topic.") for i in range(12)]
+    registry = ToolRegistry()
+    registry.register_tools([*web, tool("files", "write_file", "Save text to a file on disk.")])
+
+    query = "search the web and search again and save it"
+    found = [t.name for t in registry.search_tools_by_group(query, [["web"], ["files"]])]
+    assert "files__write_file" in found
+    assert any(name.startswith("web__") for name in found)
+    assert len(found) == len(set(found))
+

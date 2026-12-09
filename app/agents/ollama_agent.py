@@ -801,9 +801,13 @@ class JarvisAgent:
             candidate_snapshot = ToolSnapshot(tools=[])
         else:
             discovered_tools = await asyncio.to_thread(
-                tool_registry.search_tools,
+                tool_registry.search_tools_by_group,
                 search_query,
-                servers=resolved_servers,
+                [
+                    CAPABILITY_REGISTRY[cap]["mcps"]
+                    for cap in requested_caps
+                    if cap in CAPABILITY_REGISTRY
+                ],
                 enabled_only=True,
                 available_only=True,
             )
