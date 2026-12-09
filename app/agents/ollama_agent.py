@@ -2,7 +2,7 @@
 Jarvis MCP Test Harness
 =======================
 A reusable interactive CLI that connects to one or more MCP servers,
-discovers their tools dynamically, and uses Ollama as the reasoning layer.
+discovers their tools dynamically, and uses the configured LLM provider as the reasoning layer.
 
 To add a new MCP server later, just add an entry to MCP_SERVERS in config/settings.py.
 """
@@ -22,16 +22,11 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
 if sys.stderr.encoding and sys.stderr.encoding.lower() != 'utf-8':
     sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
-# Load .env file if present before settings are imported.
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    pass  # python-dotenv not installed — rely on shell environment variables
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from app.llm import ProviderError, get_model_config, get_provider
+from app.llm.config import provider_requires_api_key
 from app.tools import tool_registry
 from app.tools.discovery import DiscoveryRequest, tool_discovery
 from app.tools.execution import ToolExecutionGateway
@@ -42,7 +37,7 @@ from app.state import ConversationMessage, PersistentStateStore, SharedSession
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-from config.settings import OLLAMA_STREAM, MCP_SERVERS, SYSTEM_PROMPT
+from config.settings import LLM_STREAM, MCP_SERVERS, SYSTEM_PROMPT
 
 # ---------------------------------------------------------------------------
 # Tool name collision prevention:
@@ -396,7 +391,7 @@ class JarvisAgent:
                     model=self.model,
                     messages=self.conversation,
                     tools=tools_payload,
-                    stream=OLLAMA_STREAM,
+                    stream=LLM_STREAM,
                 )
             except ProviderError as exc:
                 # Some models (e.g. vision models) reject requests that include
@@ -408,7 +403,7 @@ class JarvisAgent:
                             model=self.model,
                             messages=self.conversation,
                             tools=None,
-                            stream=OLLAMA_STREAM,
+                            stream=LLM_STREAM,
                         )
                     except ProviderError as exc2:
                         print(f"  [LLM] [{self.provider.name} error] {exc2}")
@@ -420,18 +415,22 @@ class JarvisAgent:
             content = ""
             tool_calls = []
 
-            if OLLAMA_STREAM:
+            if LLM_STREAM:
                 # Streaming: iterate over chunks
-                for chunk in response:
-                    if chunk.message.content:
-                        if first_reply and not tool_calls:
-                            print("\nJarvis: ", end="", flush=True)
-                            first_reply = False
-                        print(chunk.message.content, end="", flush=True)
-                        content += chunk.message.content
-                    if chunk.message.tool_calls:
-                        for tc in chunk.message.tool_calls:
-                            tool_calls.append(tc)
+                try:
+                    for chunk in response:
+                        if chunk.message.content:
+                            if first_reply and not tool_calls:
+                                print("\nJarvis: ", end="", flush=True)
+                                first_reply = False
+                            print(chunk.message.content, end="", flush=True)
+                            content += chunk.message.content
+                        if chunk.message.tool_calls:
+                            for tc in chunk.message.tool_calls:
+                                tool_calls.append(tc)
+                except Exception as exc:
+                    print(f"\n  [LLM] [{self.provider.name} error] {exc}")
+                    return ""
                 if content:
                     print()  # newline after streamed content
             else:
@@ -488,7 +487,7 @@ class JarvisAgent:
         """
         Original single-agent execution path.
         Uses all currently-enabled MCPs (via get_active_tools()) and the
-        configured OLLAMA_MODEL, bypassing the Router/Worker layer entirely.
+        configured default model, bypassing the Router/Worker layer entirely.
         This preserves existing Jarvis functionality when the Router fails.
         """
         print(f"\n[JARVIS] Running in single-agent fallback mode with {self.provider.name} model: {self.model}")
@@ -535,29 +534,44 @@ class JarvisAgent:
             t0 = time.time()
             p_tokens, c_tokens = None, None
 
-            for chunk in response:
-                if self._cancel_requested:
-                    cancelled = True
-                    break
+            try:
+                for chunk in response:
+                    if self._cancel_requested:
+                        cancelled = True
+                        break
                 
-                # Extract tokens from chunk if available
-                p_eval = getattr(chunk, "prompt_eval_count", None)
-                if p_eval is not None:
-                    p_tokens = p_eval
-                c_eval = getattr(chunk, "eval_count", None)
-                if c_eval is not None:
-                    c_tokens = c_eval
+                    # Extract tokens from chunk if available
+                    p_eval = getattr(chunk, "prompt_eval_count", None)
+                    if p_eval is not None:
+                        p_tokens = p_eval
+                    c_eval = getattr(chunk, "eval_count", None)
+                    if c_eval is not None:
+                        c_tokens = c_eval
 
-                delta = chunk.message.content or ""
-                if delta:
-                    if not emitted_assistant_start:
-                        yield {"type": "assistant_start", "agent": "jarvis"}
-                        emitted_assistant_start = True
-                    content += delta
-                    yield {"type": "assistant_delta", "agent": "jarvis", "content": delta}
-                if chunk.message.tool_calls:
-                    for tc in chunk.message.tool_calls:
-                        tool_calls.append(tc)
+                    delta = chunk.message.content or ""
+                    if delta:
+                        if not emitted_assistant_start:
+                            yield {"type": "assistant_start", "agent": "jarvis"}
+                            emitted_assistant_start = True
+                        content += delta
+                        yield {"type": "assistant_delta", "agent": "jarvis", "content": delta}
+                    if chunk.message.tool_calls:
+                        for tc in chunk.message.tool_calls:
+                            tool_calls.append(tc)
+            except Exception as exc:
+                # Streams can fail after they start: dropped connection, upstream error.
+                from app.bookkeeping.service import bookkeeping_service
+                bookkeeping_service.record_llm_usage(
+                    model=self.model,
+                    role="fallback",
+                    provider=self.provider.name,
+                    success=False,
+                    error_info=str(exc),
+                )
+                if emitted_assistant_start:
+                    yield {"type": "assistant_complete", "agent": "jarvis"}
+                yield {"type": "request_error", "agent": "jarvis", "error": str(exc)}
+                return
 
             duration_ms = int((time.time() - t0) * 1000)
             t_tokens = (p_tokens + c_tokens) if (p_tokens is not None and c_tokens is not None) else None
@@ -775,7 +789,7 @@ class JarvisAgent:
                     resolved_servers.add(mcp)
 
         # TR-3: Create the immutable snapshot representing enabled tools for these servers
-        search_query = decision.get("worker_instruction", user_message)
+        search_query = decision.get("worker_instruction") or user_message
         if planner_result:
             search_query = " ".join([
                 search_query,
@@ -879,7 +893,7 @@ class JarvisAgent:
                     ),
                 })
 
-            # --- Call Ollama (stream=True for real-time token delivery) ---
+            # --- Call the LLM (stream=True for real-time token delivery) ---
             tools_supported = bool(tools_payload)
             try:
                 response = worker.provider.chat(
@@ -913,36 +927,51 @@ class JarvisAgent:
             emitted_assistant_start = False
             buffered_first_turn = first_worker_turn
 
-            # --- Consume the streaming response synchronously (ollama lib is sync) ---
-            self.clear_cancel()  # reset at start of each Ollama call
+            # --- Consume the streaming response synchronously (provider clients are sync) ---
+            self.clear_cancel()  # reset at start of each LLM call
             cancelled = False
             t0 = time.time()
             p_tokens, c_tokens = None, None
 
-            for chunk in response:
-                if self._cancel_requested:
-                    cancelled = True
-                    break
+            try:
+                for chunk in response:
+                    if self._cancel_requested:
+                        cancelled = True
+                        break
                 
-                # Extract tokens from chunk if available
-                p_eval = getattr(chunk, "prompt_eval_count", None)
-                if p_eval is not None:
-                    p_tokens = p_eval
-                c_eval = getattr(chunk, "eval_count", None)
-                if c_eval is not None:
-                    c_tokens = c_eval
+                    # Extract tokens from chunk if available
+                    p_eval = getattr(chunk, "prompt_eval_count", None)
+                    if p_eval is not None:
+                        p_tokens = p_eval
+                    c_eval = getattr(chunk, "eval_count", None)
+                    if c_eval is not None:
+                        c_tokens = c_eval
 
-                delta = chunk.message.content or ""
-                if delta:
-                    content += delta
-                    if not buffered_first_turn:
-                        if not emitted_assistant_start:
-                            yield {"type": "assistant_start", "agent": "jarvis"}
-                            emitted_assistant_start = True
-                        yield {"type": "assistant_delta", "agent": "jarvis", "content": delta}
-                if chunk.message.tool_calls:
-                    for tc in chunk.message.tool_calls:
-                        tool_calls.append(tc)
+                    delta = chunk.message.content or ""
+                    if delta:
+                        content += delta
+                        if not buffered_first_turn:
+                            if not emitted_assistant_start:
+                                yield {"type": "assistant_start", "agent": "jarvis"}
+                                emitted_assistant_start = True
+                            yield {"type": "assistant_delta", "agent": "jarvis", "content": delta}
+                    if chunk.message.tool_calls:
+                        for tc in chunk.message.tool_calls:
+                            tool_calls.append(tc)
+            except Exception as exc:
+                # Streams can fail after they start: dropped connection, upstream error.
+                from app.bookkeeping.service import bookkeeping_service
+                bookkeeping_service.record_llm_usage(
+                    model=worker.model,
+                    role="worker",
+                    provider=worker.provider.name,
+                    success=False,
+                    error_info=str(exc),
+                )
+                if emitted_assistant_start:
+                    yield {"type": "assistant_complete", "agent": "jarvis"}
+                yield {"type": "request_error", "agent": "jarvis", "error": str(exc)}
+                return
 
             duration_ms = int((time.time() - t0) * 1000)
             t_tokens = (p_tokens + c_tokens) if (p_tokens is not None and c_tokens is not None) else None
@@ -1118,15 +1147,15 @@ def validate_provider():
     Check the configured default provider is reachable.
 
     For Ollama: verifies the model is present in the local model list.
-    For paid providers (gemini, anthropic, openai): just verifies the API key
-    is set. We skip list_models() because paid providers do not require a
-    local model pre-pull — an invalid model name will fail at first chat() call.
+    For providers that need an API key: just verifies the key is set. We skip
+    list_models() because they do not need a local model pull, and an invalid
+    model name fails clearly at the first chat() call.
     """
     model_config = get_model_config("default")
     provider = get_provider(model_config.provider)
 
     # For paid providers, check the API key is present and skip list_models()
-    if provider.name in ("gemini", "anthropic", "openai"):
+    if provider_requires_api_key(provider.name):
         from app.llm.credentials import get_provider_api_key
         key = get_provider_api_key(provider.name)
         if not key:
@@ -1182,7 +1211,7 @@ def print_banner(connected: list, failed: list, tool_map: dict):
 # ---------------------------------------------------------------------------
 
 async def run_agent():
-    # 1. Validate Ollama before doing anything else
+    # 1. Validate the provider before doing anything else
     if not validate_provider():
         return
 

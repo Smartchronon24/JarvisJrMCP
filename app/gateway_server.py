@@ -33,7 +33,7 @@ async def startup() -> None:
     """
     global agent, startup_error
     if not validate_provider():
-        startup_error = "Ollama is not reachable or the requested model is not available."
+        startup_error = "The configured LLM provider is not reachable or the requested model is not available."
         print(f"[FATAL] {startup_error}")
         return
     agent = JarvisAgent()

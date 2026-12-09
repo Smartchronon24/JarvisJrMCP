@@ -122,7 +122,7 @@ JarvisMCP/
 ├── app/
 │   ├── agents/            # Router, Orchestrator, Planner, & Worker agents
 │   ├── bookkeeping/       # Usage tracking & token consumption monitoring
-│   ├── llm/               # LLM provider adapters (Ollama, Gemini, OpenAI, Anthropic)
+│   ├── llm/               # LLM provider adapters (OpenAI, OpenRouter, Ollama, Gemini, Anthropic)
 │   ├── mcp/               # MCP client handlers
 │   ├── runtime/           # Track B Neutral Runtime Engine
 │   │   ├── adapters/      # Framework Adapters (Claude, Codex, Copilot)
@@ -156,9 +156,7 @@ Copy `.env.example` to `.env` and supply your API keys or local endpoint paths:
 
 ```env
 # LLM Providers
-JARVIS_ROUTER_PROVIDER=gemini
-JARVIS_WORKER_PROVIDER=ollama
-GEMINI_API_KEY=your_gemini_api_key
+OPENAI_API_KEY=your_openai_api_key
 
 # MCP Servers Configuration
 WHATSAPP_MCP_TRANSPORT=stdio
@@ -205,6 +203,22 @@ node --test claudex-studio/*.test.js
 ## License
 
 MIT License
+
+## Choosing the LLM provider
+
+Jarvis uses OpenAI's `gpt-6-luna` by default. Switch every role with one command, run from
+the project root. The previous settings are kept in `data/llm_config.backup.json`.
+
+```
+python -m scripts.set_llm openai gpt-6-luna
+python -m scripts.set_llm openrouter openai/gpt-6-luna
+python -m scripts.set_llm --show
+```
+
+Add `--role worker` to change one role. Roles are `default`, `router`, `planner`, `worker`
+and `selector`. To add another OpenAI-compatible service, subclass
+`OpenAICompatibleProvider` in `app/llm/openai.py` and add it to `_PROVIDERS` in
+`app/llm/config.py`.
 
 ## Hybrid tool retrieval
 

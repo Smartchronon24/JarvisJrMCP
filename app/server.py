@@ -25,7 +25,7 @@ gateway_transport = GatewayTransport()
 async def startup():
     global agent, startup_error
     if not validate_provider():
-        startup_error = "Ollama is not reachable or the requested model is not available."
+        startup_error = "The configured LLM provider is not reachable or the requested model is not available."
         print(f"[FATAL] {startup_error}")
         return
 
@@ -309,17 +309,19 @@ async def get_llm_config(request):
     GET /api/settings/llm
     Returns current provider/model config for all roles.
     """
-    from app.llm import get_model_config
+    from app.llm import MODEL_ROLES, get_model_config, provider_requires_api_key, supported_providers
     from app.llm.credentials import get_provider_api_key
     providers = {
-        "ollama": {"configured": True, "requires_api_key": False, "local": True},
-        "gemini": {"configured": bool(get_provider_api_key("gemini")), "requires_api_key": True, "local": False},
-        "anthropic": {"configured": bool(get_provider_api_key("anthropic")), "requires_api_key": True, "local": False},
-        "openai": {"configured": bool(get_provider_api_key("openai")), "requires_api_key": True, "local": False},
+        name: {
+            "configured": not provider_requires_api_key(name) or bool(get_provider_api_key(name)),
+            "requires_api_key": provider_requires_api_key(name),
+            "local": not provider_requires_api_key(name),
+        }
+        for name in supported_providers()
     }
     return JSONResponse({
         role: {"provider": get_model_config(role).provider, "model": get_model_config(role).model}
-        for role in ("default", "router", "planner", "worker")
+        for role in MODEL_ROLES
     } | {"providers": providers})
 
 
@@ -329,10 +331,10 @@ async def patch_llm_config(request):
     Update provider and/or model for a given role at runtime.
     Body: { "provider": "gemini", "model": "gemini-2.0-flash" }
     """
-    from app.llm import set_model_config, get_model_config
+    from app.llm import MODEL_ROLES, set_model_config, get_model_config
     role = request.path_params.get("role", "default")
-    if role not in ("default", "router", "planner", "worker"):
-        return JSONResponse({"error": f"Unknown role '{role}'. Must be: default, router, planner, worker"}, status_code=400)
+    if role not in MODEL_ROLES:
+        return JSONResponse({"error": f"Unknown role '{role}'. Must be one of: {', '.join(MODEL_ROLES)}"}, status_code=400)
     try:
         data = await request.json()
     except Exception:
@@ -356,8 +358,9 @@ async def get_provider_key_status(request):
     GET /api/settings/keys
     Returns which providers have API keys set (boolean — never returns the key itself).
     """
+    from app.llm import provider_requires_api_key, supported_providers
     from app.llm.credentials import get_provider_api_key
-    providers = ["gemini", "anthropic", "openai"]
+    providers = [name for name in supported_providers() if provider_requires_api_key(name)]
     return JSONResponse({
         p: bool(get_provider_api_key(p))
         for p in providers
@@ -370,9 +373,10 @@ async def set_provider_key(request):
     Store an API key for a provider. Body: { "key": "sk-..." }
     Key is written to the local credentials file — never logged.
     """
+    from app.llm import provider_requires_api_key, supported_providers
     from app.llm.credentials import set_provider_api_key
     provider = request.path_params.get("provider", "").strip().lower()
-    allowed = {"gemini", "anthropic", "openai"}
+    allowed = {name for name in supported_providers() if provider_requires_api_key(name)}
     if provider not in allowed:
         return JSONResponse({"error": f"Unknown provider '{provider}'. Allowed: {sorted(allowed)}"}, status_code=400)
     try:
@@ -391,11 +395,11 @@ async def set_provider_key(request):
 
 async def list_llm_models(request):
     """
-    GET /api/settings/llm/models?provider=ollama
-    List available models for a given provider.
+    GET /api/settings/llm/models?provider=openai
+    List available models for a given provider (default: the configured one).
     """
-    from app.llm import get_provider, ProviderError
-    provider_name = request.query_params.get("provider", "ollama")
+    from app.llm import get_model_config, get_provider, ProviderError
+    provider_name = request.query_params.get("provider") or get_model_config("default").provider
     try:
         provider = get_provider(provider_name)
         models = provider.list_models()

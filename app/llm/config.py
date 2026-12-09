@@ -3,9 +3,10 @@ from __future__ import annotations
 import os
 import json
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
 
-from config.settings import OLLAMA_MODEL, PLANNER_MODEL, ROUTER_MODEL
+from config.settings import LLM_MODEL, LLM_PROVIDER
 from app.llm.base import LLMProvider
 
 
@@ -15,32 +16,53 @@ class ModelConfig:
     model: str
 
 
+MODEL_ROLES = ("default", "router", "planner", "worker", "selector")
+
+# name -> (module, class, needs an API key). Adding a provider only takes an entry here.
+_PROVIDERS: dict[str, tuple[str, str, bool]] = {
+    "openai": ("app.llm.openai", "OpenAIProvider", True),
+    "openrouter": ("app.llm.openai", "OpenRouterProvider", True),
+    "ollama": ("app.llm.ollama", "OllamaProvider", False),
+    "gemini": ("app.llm.gemini", "GeminiProvider", True),
+    "anthropic": ("app.llm.anthropic", "AnthropicProvider", True),
+}
+_PROVIDER_ALIASES = {"gpt": "openai", "claude": "anthropic"}
+
+
+def supported_providers() -> tuple[str, ...]:
+    return tuple(_PROVIDERS)
+
+
+def provider_requires_api_key(name: str) -> bool:
+    return _PROVIDERS[_canonical_provider(name)][2]
+
+
+def _canonical_provider(name: str) -> str:
+    provider = name.strip().lower()
+    return _PROVIDER_ALIASES.get(provider, provider)
+
+
+def _role_from_env(role: str, *inherit_from: str) -> ModelConfig:
+    """A role's environment override, then the roles it inherits from, then the defaults."""
+
+    def lookup(field: str, fallback: str) -> str:
+        for name in (role, *inherit_from):
+            value = os.environ.get(f"JARVIS_{name.upper()}_{field}")
+            if value:
+                return value
+        return fallback
+
+    return ModelConfig(provider=lookup("PROVIDER", LLM_PROVIDER), model=lookup("MODEL", LLM_MODEL))
+
+
 _MODEL_CONFIGS: dict[str, ModelConfig] = {
-    "router": ModelConfig(
-        provider=os.environ.get("JARVIS_ROUTER_PROVIDER", "ollama"),
-        model=os.environ.get("JARVIS_ROUTER_MODEL", ROUTER_MODEL),
-    ),
-    "planner": ModelConfig(
-        provider=os.environ.get("JARVIS_PLANNER_PROVIDER", "ollama"),
-        model=os.environ.get("JARVIS_PLANNER_MODEL", PLANNER_MODEL),
-    ),
-    "worker": ModelConfig(
-        provider=os.environ.get("JARVIS_WORKER_PROVIDER", "ollama"),
-        model=os.environ.get("JARVIS_WORKER_MODEL", OLLAMA_MODEL),
-    ),
-    # selector: the LLM used to intelligently narrow candidate tools → final Worker toolset.
-    # Defaults to the same provider/model as worker — override via env if a faster/cheaper
-    # model is preferred for this lightweight classification task.
-    "selector": ModelConfig(
-        provider=os.environ.get("JARVIS_SELECTOR_PROVIDER",
-                                os.environ.get("JARVIS_WORKER_PROVIDER", "ollama")),
-        model=os.environ.get("JARVIS_SELECTOR_MODEL",
-                             os.environ.get("JARVIS_WORKER_MODEL", OLLAMA_MODEL)),
-    ),
-    "default": ModelConfig(
-        provider=os.environ.get("JARVIS_DEFAULT_PROVIDER", "ollama"),
-        model=os.environ.get("JARVIS_DEFAULT_MODEL", OLLAMA_MODEL),
-    ),
+    "router": _role_from_env("router"),
+    "planner": _role_from_env("planner"),
+    "worker": _role_from_env("worker"),
+    # selector: narrows discovered candidates to the Worker's final toolset. It follows
+    # the worker unless overridden, which suits a cheaper model for this simple task.
+    "selector": _role_from_env("selector", "worker"),
+    "default": _role_from_env("default"),
 }
 
 CONFIG_FILE = Path(__file__).resolve().parent.parent.parent / "data" / "llm_config.json"
@@ -53,7 +75,7 @@ def _load_persisted_configs() -> None:
         data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
-    for role in ("default", "router", "planner", "worker", "selector"):
+    for role in MODEL_ROLES:
         value = data.get(role)
         if isinstance(value, dict) and isinstance(value.get("provider"), str) and isinstance(value.get("model"), str):
             if value["provider"].strip() and value["model"].strip():
@@ -84,47 +106,28 @@ def get_model_config(role: str) -> ModelConfig:
 
 def set_model_config(role: str, *, provider: str, model: str) -> ModelConfig:
     """Update and persist a role configuration for subsequent requests."""
-    if role not in ("default", "router", "planner", "worker", "selector"):
+    if role not in MODEL_ROLES:
         raise ValueError(f"Unknown role '{role}'")
-    if provider.strip().lower() not in ("ollama", "gemini", "anthropic", "openai"):
-        raise ValueError("Unsupported provider. Choose ollama, gemini, anthropic, or openai.")
-    if not provider.strip():
-        raise ValueError("provider must not be empty")
+    if _canonical_provider(provider) not in _PROVIDERS:
+        raise ValueError(f"Unsupported provider. Choose one of: {', '.join(_PROVIDERS)}.")
     if not model.strip():
         raise ValueError("model must not be empty")
-    _MODEL_CONFIGS[role] = ModelConfig(provider=provider.strip().lower(), model=model.strip())
+    _MODEL_CONFIGS[role] = ModelConfig(provider=_canonical_provider(provider), model=model.strip())
     _persist_configs()
     return get_model_config(role)
 
 
 def get_provider(name: str) -> LLMProvider:
     """
-    Create the configured provider implementation without exposing provider-specific
-    SDKs to the agents.
+    Create the configured provider without exposing provider SDKs to the agents.
 
-    Supported providers: ollama (default), gemini, anthropic, openai.
-    Paid providers are strictly opt-in — Ollama remains the safe default.
-    DO NOT add automatic fallback chains to paid providers here.
+    DO NOT add automatic fallback chains between providers here: a failure should
+    surface, never silently move a request to a different service or bill.
     """
-    provider_name = name.strip().lower()
-
-    if provider_name == "ollama":
-        from app.llm.ollama import OllamaProvider
-        return OllamaProvider()
-
-    if provider_name == "gemini":
-        from app.llm.gemini import GeminiProvider
-        return GeminiProvider()
-
-    if provider_name in ("anthropic", "claude"):
-        from app.llm.anthropic import AnthropicProvider
-        return AnthropicProvider()
-
-    if provider_name in ("openai", "gpt"):
-        from app.llm.openai import OpenAIProvider
-        return OpenAIProvider()
-
-    raise ValueError(
-        f"Unsupported LLM provider: '{name}'. "
-        f"Supported providers: ollama, gemini, anthropic, openai."
-    )
+    entry = _PROVIDERS.get(_canonical_provider(name))
+    if entry is None:
+        raise ValueError(
+            f"Unsupported LLM provider: '{name}'. Supported providers: {', '.join(_PROVIDERS)}."
+        )
+    module_name, class_name, _ = entry
+    return getattr(import_module(module_name), class_name)()

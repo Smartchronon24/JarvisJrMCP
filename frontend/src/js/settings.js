@@ -159,7 +159,7 @@ class SettingsScreen {
                 const data = await response.json();
                 if (!response.ok) throw new Error(data.error || `Could not save ${role} settings.`);
             }
-            for (const provider of ['gemini', 'anthropic', 'openai']) {
+            for (const provider of ['gemini', 'anthropic', 'openai', 'openrouter']) {
                 const input = document.getElementById(`llm-key-${provider}`);
                 if (!input.value.trim()) continue;
                 const response = await fetch(`/api/settings/keys/${provider}`, {

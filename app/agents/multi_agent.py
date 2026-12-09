@@ -248,7 +248,7 @@ Example output:
         logger.info(f"Routing request with model '{self.model}'...")
 
         try:
-            # format="json" instructs Ollama to guarantee a JSON response
+            # response_format="json" asks the provider to guarantee a JSON response
             t0 = time.time()
             response = self.provider.chat(
                 model=self.model,
@@ -257,7 +257,7 @@ Example output:
             )
             duration_ms = int((time.time() - t0) * 1000)
 
-            # Extract token counts if exposed by Ollama
+            # Extract token counts if exposed by the provider
             p_tokens = getattr(response, "prompt_eval_count", None)
             c_tokens = getattr(response, "eval_count", None)
             t_tokens = (p_tokens + c_tokens) if (p_tokens is not None and c_tokens is not None) else None
@@ -352,7 +352,7 @@ class Worker:
         config = get_model_config("worker")
         self.model = model or config.model
         self.provider = get_provider(provider or config.provider)
-        # tools is the RESTRICTED set of Ollama-format tool defs passed by the Orchestrator
+        # tools is the RESTRICTED set of provider-format tool defs passed by the Orchestrator
         self.tools = tools or []
         # Build a fast lookup set of allowed scoped tool names (Hard 1 enforcement helper)
         self.allowed_tool_names: set[str] = {

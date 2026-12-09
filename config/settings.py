@@ -1,30 +1,30 @@
 import os
 from pathlib import Path
+
+# Load .env before anything below reads the environment.
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass  # python-dotenv not installed: rely on shell environment variables
+
 from app.agents.context import canonical_jarvis_context
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # ---------------------------------------------------------------------------
-# Endpoint preset — switch between LOCAL and REMOTE by changing these 3 lines
+# LLM provider and model
 # ---------------------------------------------------------------------------
+# Defaults for every role. To switch, run `python -m scripts.set_llm <provider> <model>`.
+# Saved choices in data/llm_config.json take priority over these values, and
+# JARVIS_<ROLE>_PROVIDER / JARVIS_<ROLE>_MODEL can override a single role.
+LLM_PROVIDER = os.environ.get("JARVIS_LLM_PROVIDER", "openai")
+LLM_MODEL = os.environ.get("JARVIS_LLM_MODEL", "gpt-6-luna")
+LLM_STREAM = True  # Set False to wait for the full response before printing
 
-# --- LOCAL (your machine) ---
-# OLLAMA_HOST  = None                      # None → connects to localhost:11434
-# OLLAMA_MODEL = "llama3.1:8b"
-
-# --- REMOTE (company server) ---
-# OLLAMA_HOST  = "http://10.1.1.105:31434"
-# OLLAMA_MODEL = "gpt-oss:120b-cloud"
-
-# Active preset ↓
-OLLAMA_HOST  =  None                  #"http://ollama-llama.ai-s1.sloopstash.stg"         
-OLLAMA_MODEL =  "gpt-oss:120b-cloud"     #  "gpt-oss:120b-cloud"     
-OLLAMA_STREAM = True  # Set False to wait for full response before printing
-
-# Multi-Agent Configuration
-ROUTER_MODEL = "gpt-oss:20b-cloud"
-PLANNER_MODEL = OLLAMA_MODEL
-WORKER_MODEL = OLLAMA_MODEL  # Fallback to the default model for workers
+# Local Ollama, used for tool-search embeddings and by the optional Ollama provider.
+# None connects to localhost:11434.
+OLLAMA_HOST = None
 
 MCP_SERVERS = {
     # "memory": {
