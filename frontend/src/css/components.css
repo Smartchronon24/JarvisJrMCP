@@ -34,6 +34,24 @@
     color: var(--text-tertiary);
 }
 
+.clear-chat-btn {
+    padding: var(--spacing-sm) var(--spacing-md);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+}
+
+.clear-chat-btn:hover:not(:disabled) {
+    color: var(--text-primary);
+    border-color: var(--accent);
+}
+
+.clear-chat-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
 .online-dot {
     width: 6px;
     height: 6px;

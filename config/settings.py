@@ -27,21 +27,21 @@ PLANNER_MODEL = OLLAMA_MODEL
 WORKER_MODEL = OLLAMA_MODEL  # Fallback to the default model for workers
 
 MCP_SERVERS = {
-    "memory": {
-        "command": "npx.cmd",
-        "args": ["-y", "@modelcontextprotocol/server-memory"],
-        "env": {
-            **os.environ,
-            "MEMORY_FILE_PATH": str(BASE_DIR / "data" / "MemoryMCP" / "memory.jsonl"),
-        },
-    },
-    "filesystem": {
-        "command": "npx.cmd",
-        "args": ["-y", "@modelcontextprotocol/server-filesystem", str(BASE_DIR / "data" / "FilesystemMCP")],
-        "env": {
-            **os.environ,
-        },
-    },
+    # "memory": {
+    #     "command": "npx.cmd",
+    #     "args": ["-y", "@modelcontextprotocol/server-memory"],
+    #     "env": {
+    #         **os.environ,
+    #         "MEMORY_FILE_PATH": str(BASE_DIR / "data" / "MemoryMCP" / "memory.jsonl"),
+    #     },
+    # },
+    # "filesystem": {
+    #     "command": "npx.cmd",
+    #     "args": ["-y", "@modelcontextprotocol/server-filesystem", str(BASE_DIR / "data" / "FilesystemMCP")],
+    #     "env": {
+    #         **os.environ,
+    #     },
+    # },
     "playwright": {
         # Microsoft official Playwright MCP server — browser automation via accessibility snapshots
         "command": "npx.cmd",
@@ -89,18 +89,18 @@ MCP_SERVERS = {
             # If running from different locations, set WHATSAPP_BRIDGE_TOKEN.
         },
     },
-    "terminal": {
-        # elleryfamilia/terminal-mcp — full PTY-based headless terminal MCP.
-        # --headless: embedded PTY + MCP server served over stdio (no socket needed).
-        # --cols/--rows: reasonable default terminal dimensions.
-        # CWD is set to BASE_DIR so commands default to the Jarvis project root.
-        "command": "npx.cmd",
-        "args": ["-y", "@ellery/terminal-mcp", "--headless", "--cols", "120", "--rows", "40"],
-        "cwd": str(BASE_DIR),
-        "env": {
-            **os.environ,
-        },
-    },
+    # "terminal": {
+    #     # elleryfamilia/terminal-mcp — full PTY-based headless terminal MCP.
+    #     # --headless: embedded PTY + MCP server served over stdio (no socket needed).
+    #     # --cols/--rows: reasonable default terminal dimensions.
+    #     # CWD is set to BASE_DIR so commands default to the Jarvis project root.
+    #     "command": "npx.cmd",
+    #     "args": ["-y", "@ellery/terminal-mcp", "--headless", "--cols", "120", "--rows", "40"],
+    #     "cwd": str(BASE_DIR),
+    #     "env": {
+    #         **os.environ,
+    #     },
+    # },
 }
 
 SYSTEM_PROMPT = canonical_jarvis_context() + """

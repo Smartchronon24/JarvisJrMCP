@@ -37,14 +37,19 @@ def read_output(pipe):
     except Exception:
         pass
 
-    for line in iter(pipe.readline, ""):
-        if not line:
+    showing_qr_code = False
+    for raw_line in iter(pipe.readline, ""):
+        if not raw_line:
             break
-        line_str = line.strip()
+        line_str = raw_line.rstrip("\r\n")
         lower_line = line_str.lower()
-        if any(keyword in lower_line for keyword in ["qr code", "waiting", "connected", "scan this", "rest server"]):
-            normalized = line_str.encode("utf-8", errors="replace").decode("utf-8")
-            print(f"  [WhatsApp Bridge] {normalized}")
+        if "scan this qr code" in lower_line:
+            showing_qr_code = True
+        if showing_qr_code:
+            print(f"  [WhatsApp Bridge] {line_str}")
+            if "waiting for qr code scan" in lower_line:
+                showing_qr_code = False
+            continue
     pipe.close()
 
 
@@ -121,4 +126,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

@@ -20,6 +20,17 @@ def test_conversation_persists_across_store_instances(tmp_path):
     assert restored.list_messages(session.conversation_id)[0].content == "hello"
 
 
+def test_clear_messages_only_deletes_the_selected_conversation(tmp_path):
+    store = PersistentStateStore(tmp_path / "state.db")
+    store.append_message(ConversationMessage("conversation-1", "system", "system prompt"))
+    store.append_message(ConversationMessage("conversation-1", "user", "old request"))
+    store.append_message(ConversationMessage("conversation-2", "user", "keep this"))
+
+    assert store.clear_messages("conversation-1") == 2
+    assert store.list_messages("conversation-1") == []
+    assert [message.content for message in store.list_messages("conversation-2")] == ["keep this"]
+
+
 def test_memory_requires_explicit_write_and_supports_delete(tmp_path):
     store = PersistentStateStore(tmp_path / "state.db")
     entry = MemoryEntry("user-1", "User prefers concise answers", source="user")

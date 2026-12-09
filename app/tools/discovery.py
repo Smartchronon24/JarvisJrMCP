@@ -222,9 +222,25 @@ class DeterministicToolDiscovery(ToolDiscovery):
             if request.query and not field_hits:
                 # Allow a lightweight fallback for natural-language queries that match
                 # the tool name or description even when token normalization is not exact.
+                # Expand simple synonyms for common verbs to improve matching (e.g., "open" -> "navigate").
+                synonym_map = {
+                    "open": ["navigate", "open"],
+                    "navigate": ["navigate", "open"],
+                    "scrape": ["scrape", "search"],
+                    "search": ["search", "scrape"],
+                    "run": ["run", "execute"],
+                    "execute": ["execute", "run"],
+                }
                 combined = meta.search_text.lower()
                 raw_query_terms = set(request.query.lower().split())
-                if not any(term in combined for term in raw_query_terms if len(term) > 3):
+                # Expand terms using synonyms
+                expanded_terms = set()
+                for term in raw_query_terms:
+                    expanded_terms.add(term)
+                    if term in synonym_map:
+                        expanded_terms.update(synonym_map[term])
+                # Use expanded terms for fallback matching (ignore short terms <4 chars)
+                if not any(term in combined for term in expanded_terms if len(term) > 3):
                     continue
                 # If we passed the fallback but have no field_hits, we should still give it a minimal score
                 score = 1

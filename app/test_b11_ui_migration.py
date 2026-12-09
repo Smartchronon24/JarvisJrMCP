@@ -5,29 +5,35 @@ from app.server import app
 
 
 class TestB11UiMigration:
-    def test_root_redirects_to_claudex_studio(self):
+    def test_root_redirects_to_legacy_ui(self):
         with TestClient(app) as client:
             response = client.get("/", follow_redirects=False)
 
         assert response.status_code in (302, 307)
-        assert response.headers["location"] == "/claudex-studio/"
+        assert response.headers["location"] == "/html/index.html"
 
-    def test_claudex_studio_is_served_from_default_ui_route(self):
+    def test_legacy_ui_and_assets_are_served(self):
+        with TestClient(app) as client:
+            page = client.get("/html/index.html")
+            stylesheet = client.get("/css/style.css")
+
+        assert page.status_code == 200
+        assert "JARVIS" in page.text
+        assert stylesheet.status_code == 200
+
+    def test_claudex_studio_remains_available(self):
         with TestClient(app) as client:
             response = client.get("/claudex-studio/index.html")
 
         assert response.status_code == 200
         assert "Claudex Studio" in response.text
 
-    def test_legacy_paths_redirect_to_claudex_studio(self):
+    def test_legacy_alias_redirects_to_legacy_ui(self):
         with TestClient(app) as client:
-            response = client.get("/html/index.html", follow_redirects=False)
             response2 = client.get("/legacy/index.html", follow_redirects=False)
 
-        assert response.status_code in (302, 307)
-        assert response.headers["location"] == "/claudex-studio/"
         assert response2.status_code in (302, 307)
-        assert response2.headers["location"] == "/claudex-studio/"
+        assert response2.headers["location"] == "/html/index.html"
 
     def test_main_starts_runtime_and_http_servers(self, monkeypatch):
         called = {}

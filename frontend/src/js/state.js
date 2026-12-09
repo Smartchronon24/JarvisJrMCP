@@ -34,6 +34,11 @@ class AppState {
         return this.messages;
     }
 
+    clearMessages() {
+        this.messages = [];
+        this.notify('messages_cleared');
+    }
+
     // Tool Executions
     addToolExecution(mcpServer, tool, arguments_) {
         const execution = {

@@ -120,6 +120,24 @@ class JarvisAgent:
                 )
             )
 
+    def clear_conversation(self) -> None:
+        """Clear persisted and in-memory conversation history while keeping its system prompt."""
+        system_message = next(
+            (message for message in self.conversation if message.get("role") == "system"),
+            {"role": "system", "content": SYSTEM_PROMPT},
+        )
+        self.state_store.clear_messages(self.shared_session.conversation_id)
+        self.conversation = [system_message]
+        self.state_store.append_message(
+            ConversationMessage(
+                self.shared_session.conversation_id,
+                "system",
+                system_message["content"],
+                framework=self.shared_session.active_framework,
+                runtime_session_id=self.shared_session.runtime_session_id,
+            )
+        )
+
     def request_cancel(self):
         """Signal the current streaming generation to stop after the next token."""
         self._cancel_requested = True
@@ -759,21 +777,32 @@ class JarvisAgent:
                 " ".join(planner_result.steps),
                 " ".join(planner_result.hints),
             ])
-        discovered_tools = tool_registry.search_tools(
-            search_query,
-            servers=resolved_servers,
-            enabled_only=True,
-            available_only=True,
-        )
-        if not discovered_tools:
-            print("[TOOL SEARCH] No metadata matches; using capability candidates.")
-            candidate_snapshot = tool_registry.create_snapshot(servers=resolved_servers)
+        if not resolved_servers:
+            candidate_snapshot = ToolSnapshot(tools=[])
         else:
-            candidate_snapshot = ToolSnapshot(tools=discovered_tools)
+            discovered_tools = tool_registry.search_tools(
+                search_query,
+                servers=resolved_servers,
+                enabled_only=True,
+                available_only=True,
+            )
+            if not discovered_tools:
+                print("[TOOL SEARCH] No metadata matches; using capability candidates.")
+                candidates = tool_registry.get_tools(
+                    servers=resolved_servers,
+                    enabled_only=True,
+                    available_only=True,
+                )
+                candidate_snapshot = ToolSnapshot(tools=candidates)
+            else:
+                candidate_snapshot = ToolSnapshot(tools=discovered_tools)
         selected_names = selector.select(
             search_query,
             candidates=candidate_snapshot.tools,
         )
+        if candidate_snapshot.tools and not selected_names:
+            print("[TOOL SEARCH] Selector found no confident matches; using capability candidates.")
+            selected_names = candidate_snapshot.tool_names
         selected_set = set(selected_names)
         snapshot = ToolSnapshot(
             tools=[meta for meta in candidate_snapshot.tools if meta.name in selected_set]
@@ -821,6 +850,7 @@ class JarvisAgent:
         loop_index = 0
         MAX_LOOPS = 20  # guard against runaway tool loops
         first_worker_turn = True
+        tool_retry_attempted = False
 
         while loop_index < MAX_LOOPS:
             loop_index += 1
@@ -832,8 +862,18 @@ class JarvisAgent:
                 {"role": "system", "content": self.conversation[0]["content"] + "\n\n" + worker_sys_prompt}
             ]
             scoped_conversation.extend(self.conversation[1:])
+            if tool_retry_attempted:
+                scoped_conversation.append({
+                    "role": "user",
+                    "content": (
+                        "Your previous response did not call a tool. This delegated task requires "
+                        "using the available tools before answering. Call the most relevant tool now; "
+                        "do not claim the tools are unavailable."
+                    ),
+                })
 
             # --- Call Ollama (stream=True for real-time token delivery) ---
+            tools_supported = bool(tools_payload)
             try:
                 response = worker.provider.chat(
                     model=worker.model,
@@ -843,6 +883,7 @@ class JarvisAgent:
                 )
             except ProviderError as exc:
                 if not exc.supports_tools and tools_payload:
+                    tools_supported = False
                     try:
                         response = worker.provider.chat(
                             model=worker.model,
@@ -918,6 +959,21 @@ class JarvisAgent:
                 if emitted_assistant_start:
                     yield {"type": "assistant_complete", "agent": "jarvis"}
                 yield {"type": "request_complete", "agent": "jarvis", "cancelled": True}
+                return
+
+            if first_worker_turn and tools_supported and not tool_calls:
+                if not tool_retry_attempted:
+                    tool_retry_attempted = True
+                    print("[WORKER] No tool call on delegated request; retrying with tool-use instruction.")
+                    continue
+
+                error_msg = (
+                    "The worker did not call any available tools, so this request could not be completed. "
+                    "Please retry."
+                )
+                print(f"[WORKER] {error_msg}")
+                yield {"type": "request_error", "agent": "jarvis", "error": error_msg}
+                yield {"type": "request_complete", "agent": "jarvis"}
                 return
 
             if buffered_first_turn:

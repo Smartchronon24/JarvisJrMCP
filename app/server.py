@@ -137,11 +137,11 @@ async def lifespan(app_obj):
 # ---------------------------------------------------------------------------
 
 async def root_redirect(request):
-    return RedirectResponse(url="/claudex-studio/")
+    return RedirectResponse(url="/html/index.html")
 
 
 async def legacy_ui_redirect(request):
-    return RedirectResponse(url="/claudex-studio/")
+    return RedirectResponse(url="/html/index.html")
 
 
 async def get_messages(request):
@@ -168,6 +168,14 @@ async def get_messages(request):
             "timestamp": None
         })
     return JSONResponse(ui_messages)
+
+
+async def clear_messages(request):
+    """Clear the active conversation history without deleting saved memories."""
+    if not agent:
+        return JSONResponse({"error": "Agent not initialized"}, status_code=503)
+    agent.clear_conversation()
+    return JSONResponse({"cleared": True})
 
 
 async def get_status(request):
@@ -523,10 +531,10 @@ routes = [
     Route("/", endpoint=root_redirect),
     Route("/index.html", endpoint=root_redirect),
     Route("/html", endpoint=legacy_ui_redirect),
-    Route("/html/{path:path}", endpoint=legacy_ui_redirect),
     Route("/legacy", endpoint=legacy_ui_redirect),
     Route("/legacy/{path:path}", endpoint=legacy_ui_redirect),
     Route("/api/messages", endpoint=get_messages, methods=["GET"]),
+    Route("/api/messages", endpoint=clear_messages, methods=["DELETE"]),
     Route("/api/status", endpoint=get_status, methods=["GET"]),
     Route("/api/chat", endpoint=post_chat, methods=["POST"]),
     Route("/api/chat/stream", endpoint=stream_chat, methods=["POST"]),
@@ -550,6 +558,7 @@ routes = [
     Route("/api/usage/llm", endpoint=get_usage_llm, methods=["GET"]),
     Route("/api/usage/llm/recent", endpoint=get_usage_llm_recent, methods=["GET"]),
     Mount("/claudex-studio", app=StaticFiles(directory=str(CLAUDEX_STUDIO_DIR), html=True), name="claudex-studio"),
+    Mount("/", app=StaticFiles(directory=str(LEGACY_FRONTEND_DIR), html=True), name="legacy-frontend"),
 ]
 
 

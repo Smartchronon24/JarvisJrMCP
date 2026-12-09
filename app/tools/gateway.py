@@ -203,10 +203,13 @@ class JarvisToolGateway:
         metadata: ToolMetadata,
         arguments: dict[str, Any],
     ) -> dict[str, Any]:
-        """Fill obvious scalar targets using the selected tool's schema."""
+        # ---------------------------------------------------------------------
+        # 1️⃣ Fill obvious scalar targets using the selected tool's schema.
+        # ---------------------------------------------------------------------
         parameter_names = {
             str(name).lower(): str(name) for name in metadata.parameter_names
         }
+        # ---- URL handling (unchanged) ----
         if "url" in parameter_names and "url" not in arguments:
             url_match = re.search(r"https?://[^\s]+", request, re.IGNORECASE)
             if url_match:
@@ -224,6 +227,26 @@ class JarvisToolGateway:
                         target = f"{target}.com"
                     arguments[parameter_names["url"]] = f"https://{target}"
 
+        # ---- Generic parameter inference (new) ----
+        # Patterns for common parameter names when they appear explicitly in the request.
+        generic_patterns = {
+            "key": r"(?i)\bkey\s+([^\s]+)",
+            "path": r"(?i)\b(?:path|file|read\s+file)\s+([^\s]+)",
+            "command": r"(?i)\b(?:run|execute|run command|execute command)\s+(.+)",
+            "message": r"(?i)\b(?:saying|message|text)\s+([^.!?\n]+)",
+            "query": r"(?i)search.*?for\s+(.+)",
+            "recipient": r"(?i)to\s+(\+?\d{7,})",
+        }
+        for param, pattern in generic_patterns.items():
+            if param in parameter_names and parameter_names[param] not in arguments:
+                m = re.search(pattern, request)
+                if m:
+                    # Strip surrounding quotes if any
+                    val = m.group(1).strip().strip('"\'')
+                    arguments[parameter_names[param]] = val
+                    # Once we fill a value, skip further generic patterns for this param
+
+        # ---- Semantic‑based inference (existing) ----
         semantic_priority = {"phone": 0, "phone_number": 0, "email": 1, "identifier": 2, "query": 3, "search": 3}
         semantic_items = sorted(
             metadata.parameter_semantics.items(),
@@ -238,3 +261,4 @@ class JarvisToolGateway:
                     arguments[schema_name] = re.sub(r"[()\s.-]", "", value_match.group(0))
                     break
         return arguments
+

@@ -173,10 +173,10 @@ python main.py
 ```
 
 This single command starts:
-1. **HTTP Web Application**: `http://127.0.0.1:8000` (Navigating to `/` automatically redirects to `/claudex-studio/`).
+1. **HTTP Web Application**: `http://127.0.0.1:8000` (serves the Jarvis UI; Claudex Studio remains at `/claudex-studio/`).
 2. **Runtime WebSocket Server**: `ws://127.0.0.1:8765`.
 
-Open `http://127.0.0.1:8000` in your web browser to access **Claudex Studio**.
+Open `http://127.0.0.1:8000` in your web browser to access the Jarvis UI, or open `http://127.0.0.1:8000/claudex-studio/` to access **Claudex Studio**.
 
 ---
 

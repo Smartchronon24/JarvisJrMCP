@@ -157,6 +157,15 @@ class PersistentStateStore:
             for row in rows
         ]
 
+    def clear_messages(self, conversation_id: str) -> int:
+        """Delete all messages for one conversation and return the number removed."""
+        with self._connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM messages WHERE conversation_id = ?",
+                (conversation_id,),
+            )
+        return cursor.rowcount
+
     def write_memory(self, entry: MemoryEntry, *, explicit: bool = False) -> MemoryEntry:
         if not explicit:
             raise PermissionError("memory writes require explicit confirmation")

@@ -111,7 +111,7 @@ _CAPABILITY_TERMS: Mapping[str, tuple[str, ...]] = {
     "terminal": ("terminal", "shell", "command", "pytest", "npm", "run", "execute"),
     "communication": ("whatsapp", "message", "contact", "chat", "reply", "replied"),
     "memory": ("memory", "remember", "recollect", "recall", "stored"),
-    "web_research": ("web", "research", "news", "latest", "current", "search"),
+    "web_research": ("web", "research", "news", "latest", "current", "search", "scrape"),
     "browser": ("browser", "website", "webpage", "navigate", "click"),
 }
 
@@ -256,6 +256,13 @@ class DeterministicToolSelector(ToolSelectionStrategy):
             score -= 20
             direct = False
 
+        # Boost when request verb appears in tool description (e.g., open, navigate, scrape)
+        request_lower = request.lower()
+        desc_lower = (tool.description or "").lower()
+        verb_set = {"open", "navigate", "scrape", "search", "run", "execute"}
+        if any(v in request_lower for v in verb_set) and any(v in desc_lower for v in verb_set):
+            score += 8
+            direct = True
         explicit_operation = any(
             intent in intents for intent in ("WRITE", "SEND", "DELETE", "RECORD", "SCREENSHOT")
         )
@@ -300,7 +307,7 @@ class DeterministicToolSelector(ToolSelectionStrategy):
         capabilities = self._capabilities(request)
         workflow_names = self._workflow_names(request, candidate_list, intents, runtime_state)
         scored = [self._score(request, tool, intents, capabilities) for tool in candidate_list]
-        selected = [item for item in scored if item.direct and item.score >= 6]
+        selected = [item for item in scored if item.direct and item.score >= 5]
 
         for item in scored:
             if item.metadata.name in workflow_names and item not in selected:

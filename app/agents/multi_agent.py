@@ -370,6 +370,7 @@ Specific Task:
 
 Guidelines:
 - You have access ONLY to the tools listed below. Do not attempt to call any tool not on this list.
+- For a delegated task that requires information or actions available through these tools, call the relevant tool before answering.
 - If the task cannot be completed with the available tools, say so clearly.
 - If a discovered capability exists but execution fails, report that execution failure;
   do not describe it as a missing capability.

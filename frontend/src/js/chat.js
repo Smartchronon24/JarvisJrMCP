@@ -16,6 +16,7 @@ class ChatInterface {
         this.messageInput = document.getElementById('message-input');
         this.sendBtn = document.getElementById('send-btn');
         this.stopBtn = document.getElementById('stop-btn');
+        this.clearChatBtn = document.getElementById('clear-chat-btn');
         this.conversationContainer = document.getElementById('conversation');
         this.composerContainer = document.querySelector('.composer-container');
 
@@ -26,7 +27,10 @@ class ChatInterface {
         this.renderConversation();
 
         appState.on('message_added', () => this.renderConversation());
+        appState.on('messages_cleared', () => this.renderConversation());
         appState.on('streaming_changed', () => this.onStreamingStateChanged());
+
+        this.clearChatBtn.addEventListener('click', () => this.clearChat());
 
         // Stop button
         this.stopBtn.addEventListener('click', async () => {
@@ -85,6 +89,28 @@ class ChatInterface {
     autoResizeTextarea() {
         this.messageInput.style.height = 'auto';
         this.messageInput.style.height = Math.min(this.messageInput.scrollHeight, 200) + 'px';
+    }
+
+    async clearChat() {
+        if (appState.isStreaming || !window.confirm('Clear this chat history? This cannot be undone.')) {
+            return;
+        }
+
+        this.clearChatBtn.disabled = true;
+        try {
+            const response = await fetch('/api/messages', { method: 'DELETE' });
+            if (!response.ok) {
+                const result = await response.json().catch(() => ({}));
+                throw new Error(result.error || `Server returned ${response.status}`);
+            }
+
+            this.currentPipeline = null;
+            appState.clearMessages();
+        } catch (error) {
+            window.alert(`Could not clear chat history: ${error.message}`);
+        } finally {
+            this.clearChatBtn.disabled = appState.isStreaming;
+        }
     }
 
     insertSuggestion(suggestion) {
@@ -692,6 +718,7 @@ class ChatInterface {
     }
 
     onStreamingStateChanged() {
+        this.clearChatBtn.disabled = appState.isStreaming;
         if (appState.isStreaming) {
             this.sendBtn.disabled = true;
             this.sendBtn.style.display = 'none';

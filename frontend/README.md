@@ -177,3 +177,5 @@ python main.py
 ```
 
 Then open `http://127.0.0.1:8000`. The frontend is served from `src/` by the Starlette server; it is not a separate build step.
+
+Use **Clear chat** in the chat header to remove the active conversation from both the UI and persistent chat history. Saved memories and activity history are not deleted.
