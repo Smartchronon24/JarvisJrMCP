@@ -315,7 +315,7 @@ class DeterministicToolSelector(ToolSelectionStrategy):
 
         if not selected:
             logger.info("[SELECTOR:deterministic] No confident matches; checking for partial matches.")
-            selected = [item for item in scored if item.score > 4]
+            selected = [item for item in scored if item.score >= 4]
 
         selected.sort(key=lambda item: (-item.score, item.metadata.name))
         selected_names = [item.metadata.name for item in selected[:limit]]

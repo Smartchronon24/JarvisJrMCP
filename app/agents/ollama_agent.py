@@ -276,7 +276,8 @@ class JarvisAgent:
                 # TR-1: mark any pre-existing registry entries as unavailable
                 tool_registry.set_server_available(server_name, False)
 
-        # Discover tools from every connected server
+        # Discover tools from every connected server and populate Qdrant semantic index
+        discovered_mcp_pairs: list[tuple[str, object]] = []
         for server_name in connected:
             try:
                 result = await self.sessions[server_name].list_tools()
@@ -284,10 +285,12 @@ class JarvisAgent:
                     key = _tool_key(server_name, tool.name)
                     self.tool_map[key] = (server_name, tool)
                     self.llm_tools.append(self.provider.format_tool(server_name, tool))
-                    # TR-1: register into the canonical tool catalog
-                    tool_registry.register_mcp_tool(server_name, tool, available=True)
+                    discovered_mcp_pairs.append((server_name, tool))
             except Exception as exc:
                 print(f"  [ERROR] Failed to list tools for '{server_name}': {exc}")
+
+        if discovered_mcp_pairs:
+            tool_registry.register_mcp_tools(discovered_mcp_pairs, available=True)
 
         # All connected servers are enabled by default
         self.enabled_mcps = set(connected)
