@@ -1,7 +1,8 @@
 """
 Tool Registry
 =============
-The single source of truth for all discovered MCP tools in Jarvis.
+The single source of truth for all discovered MCP tools in Jarvis, backed by
+hybrid QdrantDB semantic + deterministic tool retrieval.
 
 Architecture position
 ---------------------
@@ -11,49 +12,49 @@ Architecture position
          |
     MCP Client  (connects, calls, manages sessions)
          |
-    Tool Discovery  (list_tools from each server)
+    Tool Discovery / Registration  (list_tools from each server)
          |
-    TOOL REGISTRY  <-- this module
+    TOOL REGISTRY + QDRANT VECTOR INDEX  <-- this module
+         |
+    Hybrid Retrieval (Top 5 Semantic + Top 5 Deterministic Union)
          |
     Tool Selection / Filtering
          |
-    Agent
+    Agent / Worker
          |
-    MCP Client
-         |
-    Tool Execution
+    MCP Client -> Tool Execution
 
-The registry is a catalog and filtering layer.
-It does NOT execute tools.  The MCP client (JarvisAgent) remains
+The registry is a catalog, indexing, and retrieval layer.
+It does NOT execute tools. The MCP client (JarvisAgent) remains
 responsible for all MCP connections and tool calls.
-
-Usage
------
-::
-
-    from app.tools import tool_registry
-
-    # Query all memory tools
-    tools = tool_registry.get_tools_for_capability("memory")
-
-    # Query tools from a specific server
-    tools = tool_registry.get_tools_for_server("whatsapp")
-
-    # Only enabled tools
-    tools = tool_registry.get_tools(enabled_only=True)
-
-    # Disable a tool at runtime
-    tool_registry.disable_tool("filesystem__write_file")
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Iterable, Union
 import re
+from pathlib import Path
+from typing import Callable, Iterable, Mapping, Sequence, Union
 
-from app.tools.discovery import DiscoveryRequest, DiscoveryResult, DeterministicToolDiscovery
+from qdrant_client import QdrantClient
+
+from app.tools.discovery import (
+    DEFAULT_TOP_K_DETERMINISTIC,
+    DEFAULT_TOP_K_SEMANTIC,
+    DeterministicToolDiscovery,
+    DiscoveryRequest,
+    DiscoveryResult,
+    HybridToolDiscovery,
+)
 from app.tools.models import ToolMetadata, ToolSnapshot
+from app.tools.semantic import (
+    DEFAULT_COLLECTION_NAME,
+    DEFAULT_SEMANTIC_SCORE_THRESHOLD,
+    QdrantToolIndex,
+    SemanticToolProfile,
+    ToolEmbedder,
+    build_semantic_profile,
+)
 
 logger = logging.getLogger("jarvis.tool_registry")
 
@@ -61,28 +62,24 @@ logger = logging.getLogger("jarvis.tool_registry")
 # Capability classification
 # ---------------------------------------------------------------------------
 # Deterministic mapping: MCP server name -> capability bucket.
-# This is the authoritative classification for TR-1.
 
 _SERVER_CAPABILITY_MAP: dict[str, str] = {
-    "memory":     "memory",
+    "memory": "memory",
     "filesystem": "filesystem",
     "playwright": "browser",
-    "exa":        "web_research",
-    "tavily":     "web_research",
-    "firecrawl":  "web_research",
-    "whatsapp":   "communication",
-    "terminal":   "terminal",
+    "exa": "web_research",
+    "tavily": "web_research",
+    "firecrawl": "web_research",
+    "whatsapp": "communication",
+    "terminal": "terminal",
 }
 
 _DEFAULT_CAPABILITY = "general"
 
+
 def _classify_server(server_name: str) -> str:
     """Return the capability bucket for a given server name."""
     return _SERVER_CAPABILITY_MAP.get(server_name, _DEFAULT_CAPABILITY)
-
-# ---------------------------------------------------------------------------
-# Registry
-# ---------------------------------------------------------------------------
 
 
 _STOP_WORDS = {
@@ -135,30 +132,108 @@ def _matches_term(candidate: str | None, target: str | None) -> bool:
 
 class ToolRegistry:
     """
-    In-memory catalog of all discovered MCP tools.
+    Canonical catalog of all discovered MCP tools, paired with an automatic
+    local QdrantDB semantic vector index.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        embedder: ToolEmbedder | Callable[[str], Sequence[float]] | None = None,
+        qdrant_client: QdrantClient | None = None,
+        qdrant_path: str | Path | None = None,
+        qdrant_url: str | None = None,
+        collection_name: str = DEFAULT_COLLECTION_NAME,
+        semantic_score_threshold: float = DEFAULT_SEMANTIC_SCORE_THRESHOLD,
+        semantic_limit: int = DEFAULT_TOP_K_SEMANTIC,
+        deterministic_limit: int = DEFAULT_TOP_K_DETERMINISTIC,
+    ) -> None:
         self._tools: dict[str, ToolMetadata] = {}
-        self._discovery = DeterministicToolDiscovery()
-        logger.info("ToolRegistry initialised (empty).")
+        self._profiles: dict[str, SemanticToolProfile] = {}
+        self._semantic_index = QdrantToolIndex(
+            embedder=embedder,
+            qdrant_client=qdrant_client,
+            qdrant_path=qdrant_path,
+            qdrant_url=qdrant_url,
+            collection_name=collection_name,
+            score_threshold=semantic_score_threshold,
+        )
+        self._discovery = HybridToolDiscovery(
+            semantic_limit=semantic_limit,
+            deterministic_limit=deterministic_limit,
+        )
+        logger.info("ToolRegistry initialised with Qdrant semantic index.")
 
     # ------------------------------------------------------------------
-    # Registration
+    # Semantic Profile & Vector Index Accessors
+    # ------------------------------------------------------------------
+
+    @property
+    def semantic_index(self) -> QdrantToolIndex:
+        """Return the QdrantDB vector index managed by this registry."""
+        return self._semantic_index
+
+    @property
+    def semantic_profiles(self) -> Mapping[str, SemanticToolProfile]:
+        """Return a read-only view of semantic profiles keyed by scoped tool name."""
+        return self._profiles
+
+    def get_semantic_profile(self, name: str) -> str | None:
+        """Return the semantic profile text for a registered tool, if present."""
+        profile = self._profiles.get(name)
+        return profile.text if profile is not None else None
+
+    def get_semantic_profile_object(self, name: str) -> SemanticToolProfile | None:
+        """Return the structured SemanticToolProfile for a registered tool."""
+        return self._profiles.get(name)
+
+    def set_embedder(
+        self,
+        embedder: ToolEmbedder | Callable[[str], Sequence[float]],
+    ) -> None:
+        """Replace the embedding backend and immediately re-index registered tools."""
+        self._semantic_index.set_embedder(
+            embedder,
+            tools=self._tools.values(),
+            profiles=self._profiles,
+        )
+
+    # ------------------------------------------------------------------
+    # Registration (automatically populates local QdrantDB vector index)
     # ------------------------------------------------------------------
 
     def register_tool(self, metadata: ToolMetadata) -> None:
-        """Add or replace a tool in the registry."""
+        """Add or replace a tool in the registry and index its semantic profile."""
         if metadata.name in self._tools:
             logger.debug("Replacing existing registry entry: %s", metadata.name)
         self._tools[metadata.name] = metadata
-        logger.debug("Registered tool: %s [server=%s, capability=%s]",
-                     metadata.name, metadata.server, metadata.capability)
+        profile = build_semantic_profile(metadata)
+        self._profiles[metadata.name] = profile
+        self._semantic_index.index_tool(metadata, profile)
+        logger.debug(
+            "Registered tool: %s [server=%s, capability=%s]",
+            metadata.name,
+            metadata.server,
+            metadata.capability,
+        )
 
     def register_tools(self, tools: Iterable[ToolMetadata]) -> None:
-        """Bulk register multiple tools."""
-        for tool in tools:
-            self.register_tool(tool)
+        """Bulk register multiple tools and batch-index their semantic profiles."""
+        tool_list = list(tools)
+        if not tool_list:
+            return
+        for metadata in tool_list:
+            if metadata.name in self._tools:
+                logger.debug("Replacing existing registry entry: %s", metadata.name)
+            self._tools[metadata.name] = metadata
+            self._profiles[metadata.name] = build_semantic_profile(metadata)
+            logger.debug(
+                "Registered tool: %s [server=%s, capability=%s]",
+                metadata.name,
+                metadata.server,
+                metadata.capability,
+            )
+        self._semantic_index.index_tools(tool_list, self._profiles)
 
     def register_mcp_tool(
         self,
@@ -167,11 +242,11 @@ class ToolRegistry:
         *,
         available: bool = True,
         enabled: bool = True,
-        capability: Optional[str] = None,
+        capability: str | None = None,
     ) -> ToolMetadata:
         """
         Convenience method: build a ``ToolMetadata`` from a raw MCP tool
-        object and register it.
+        object, register it, and populate the QdrantDB vector index.
         """
         raw_name: str = mcp_tool.name  # type: ignore[attr-defined]
         description: str = getattr(mcp_tool, "description", "") or ""
@@ -200,11 +275,46 @@ class ToolRegistry:
         self.register_tool(meta)
         return meta
 
+    def register_mcp_tools(
+        self,
+        server_tools: Iterable[tuple[str, object]],
+        *,
+        available: bool = True,
+        enabled: bool = True,
+    ) -> list[ToolMetadata]:
+        """Batch-build ``ToolMetadata`` from ``(server_name, mcp_tool)`` pairs and index in QdrantDB."""
+        metas: list[ToolMetadata] = []
+        for server_name, mcp_tool in server_tools:
+            raw_name: str = mcp_tool.name  # type: ignore[attr-defined]
+            description: str = getattr(mcp_tool, "description", "") or ""
+            input_schema: dict = (
+                getattr(mcp_tool, "inputSchema", None)
+                or getattr(mcp_tool, "input_schema", None)
+                or {}
+            )
+            metas.append(
+                ToolMetadata(
+                    name=f"{server_name}__{raw_name}",
+                    server=server_name,
+                    tool_name=raw_name,
+                    capability=_classify_server(server_name),
+                    description=description,
+                    input_schema=input_schema,
+                    enabled=enabled,
+                    available=available,
+                )
+            )
+        if metas:
+            self.register_tools(metas)
+        return metas
+
     def unregister_tool(self, name: str) -> bool:
-        """Remove a tool from the registry. Returns True if it existed."""
+        """Remove a tool from the registry and Qdrant index. Returns True if it existed."""
         existed = name in self._tools
         self._tools.pop(name, None)
+        self._profiles.pop(name, None)
         if existed:
+            self._semantic_index.remove_tool(name)
             logger.debug("Removed tool: %s", name)
         return existed
 
@@ -212,14 +322,22 @@ class ToolRegistry:
         """Alias for unregister_tool to preserve backward compatibility."""
         return self.unregister_tool(name)
 
+    def clear(self) -> None:
+        """Remove all tools and clear the local QdrantDB vector index."""
+        self._tools.clear()
+        self._profiles.clear()
+        self._semantic_index.clear()
+
     # ------------------------------------------------------------------
-    # State Management
+    # State Management (synchronized with QdrantDB payload)
     # ------------------------------------------------------------------
 
     def enable_tool(self, name: str) -> bool:
         """Enable a tool by its scoped name."""
         if name in self._tools:
-            self._tools[name].enabled = True
+            meta = self._tools[name]
+            meta.enabled = True
+            self._semantic_index.update_tool_state(meta)
             logger.info("Tool enabled: %s", name)
             return True
         logger.warning("enable_tool: unknown tool '%s'", name)
@@ -228,7 +346,9 @@ class ToolRegistry:
     def disable_tool(self, name: str) -> bool:
         """Disable a tool by its scoped name."""
         if name in self._tools:
-            self._tools[name].enabled = False
+            meta = self._tools[name]
+            meta.enabled = False
+            self._semantic_index.update_tool_state(meta)
             logger.info("Tool disabled: %s", name)
             return True
         logger.warning("disable_tool: unknown tool '%s'", name)
@@ -236,25 +356,31 @@ class ToolRegistry:
 
     def set_server_enabled(self, server_name: str, enabled: bool) -> int:
         """Bulk enable/disable all tools belonging to a server."""
-        affected = 0
+        updated: list[ToolMetadata] = []
         for meta in self._tools.values():
             if meta.server == server_name:
                 meta.enabled = enabled
-                affected += 1
+                updated.append(meta)
+        if updated:
+            self._semantic_index.update_tools_state(updated)
         logger.info(
             "Server '%s' set to %s (%d tools affected).",
-            server_name, "enabled" if enabled else "disabled", affected
+            server_name,
+            "enabled" if enabled else "disabled",
+            len(updated),
         )
-        return affected
+        return len(updated)
 
     def set_server_available(self, server_name: str, available: bool) -> int:
         """Bulk mark all tools from a server as available/unavailable."""
-        affected = 0
+        updated: list[ToolMetadata] = []
         for meta in self._tools.values():
             if meta.server == server_name:
                 meta.available = available
-                affected += 1
-        return affected
+                updated.append(meta)
+        if updated:
+            self._semantic_index.update_tools_state(updated)
+        return len(updated)
 
     # ------------------------------------------------------------------
     # Retrieval
@@ -272,20 +398,7 @@ class ToolRegistry:
         enabled_only: bool = False,
         available_only: bool = False,
     ) -> list[ToolMetadata]:
-        """
-        Return a filtered list of registered tools.
-
-        Parameters
-        ----------
-        servers : str or Iterable[str], optional
-            Filter to tools from specific MCP servers.
-        capabilities : str or Iterable[str], optional
-            Filter to tools in specific capability buckets.
-        enabled_only : bool
-            If True, exclude disabled tools.
-        available_only : bool
-            If True, exclude tools whose server is not available.
-        """
+        """Return a filtered list of registered tools."""
         if isinstance(servers, str):
             srv_set = {servers}
         elif servers is not None:
@@ -315,9 +428,21 @@ class ToolRegistry:
             results.append(meta)
         return results
 
-    def list_tools(self, *, server: str | None = None, capability: str | None = None, enabled_only: bool = False, available_only: bool = False) -> list[ToolMetadata]:
+    def list_tools(
+        self,
+        *,
+        server: str | None = None,
+        capability: str | None = None,
+        enabled_only: bool = False,
+        available_only: bool = False,
+    ) -> list[ToolMetadata]:
         """Backward compatibility alias for get_tools."""
-        return self.get_tools(servers=server, capabilities=capability, enabled_only=enabled_only, available_only=available_only)
+        return self.get_tools(
+            servers=server,
+            capabilities=capability,
+            enabled_only=enabled_only,
+            available_only=available_only,
+        )
 
     def __len__(self) -> int:
         """Return the number of registered tools."""
@@ -329,7 +454,13 @@ class ToolRegistry:
     def __contains__(self, name: object) -> bool:
         return isinstance(name, str) and name in self._tools
 
-    def get_tools_for_server(self, server: str, *, enabled_only: bool = True, available_only: bool = False) -> list[ToolMetadata]:
+    def get_tools_for_server(
+        self,
+        server: str,
+        *,
+        enabled_only: bool = True,
+        available_only: bool = False,
+    ) -> list[ToolMetadata]:
         """Return all tools belonging to the given server name."""
         return self.get_tools(servers=server, enabled_only=enabled_only, available_only=available_only)
 
@@ -350,7 +481,13 @@ class ToolRegistry:
             return []
         return self.get_tools(servers=server_values, enabled_only=enabled_only, available_only=available_only)
 
-    def get_tools_for_capability(self, capability: str, *, enabled_only: bool = True, available_only: bool = False) -> list[ToolMetadata]:
+    def get_tools_for_capability(
+        self,
+        capability: str,
+        *,
+        enabled_only: bool = True,
+        available_only: bool = False,
+    ) -> list[ToolMetadata]:
         """Return all tools that belong to the given capability bucket."""
         return self.get_tools(capabilities=capability, enabled_only=enabled_only, available_only=available_only)
 
@@ -378,19 +515,17 @@ class ToolRegistry:
         capability: str | None = None,
     ) -> set[str]:
         """Return the enabled tool names for the requested server/capability."""
-        query_servers = server
-        query_capabilities = capability
         return {
             meta.name
             for meta in self.get_tools(
-                servers=query_servers,
-                capabilities=query_capabilities,
+                servers=server,
+                capabilities=capability,
                 enabled_only=True,
             )
         }
 
     # ------------------------------------------------------------------
-    # Discovery Foundation
+    # Hybrid Semantic + Deterministic Discovery
     # ------------------------------------------------------------------
 
     def discover_tools(
@@ -405,7 +540,7 @@ class ToolRegistry:
         enabled_only: bool = True,
         available_only: bool = True,
     ) -> list[ToolMetadata]:
-        """Discover candidate tools through the current provider-neutral discovery strategy."""
+        """Discover candidate tools via the active hybrid discovery strategy."""
         request = DiscoveryRequest(
             query=query or "",
             capabilities=tuple(capabilities) if capabilities is not None else (),
@@ -430,7 +565,7 @@ class ToolRegistry:
         description: str | None = None,
         parameter_name: str | None = None,
     ) -> list[ToolMetadata]:
-        """Backward-compatible query API for deterministic registry discovery."""
+        """Retrieve relevant tools using hybrid Qdrant semantic + deterministic search."""
         if not query and not any((capabilities, servers, tool_name, description, parameter_name)):
             return []
         return self.discover_tools(
@@ -444,9 +579,27 @@ class ToolRegistry:
             available_only=available_only,
         )
 
+    def retrieve_tools(
+        self,
+        query: str,
+        *,
+        capabilities: Iterable[str] | None = None,
+        servers: Iterable[str] | None = None,
+        enabled_only: bool = True,
+        available_only: bool = True,
+    ) -> list[ToolMetadata]:
+        """Retrieve the deduplicated union of top-5 semantic and top-5 deterministic tools."""
+        return self.search_tools(
+            query=query,
+            capabilities=capabilities,
+            servers=servers,
+            enabled_only=enabled_only,
+            available_only=available_only,
+        )
+
     def set_discovery_strategy(self, strategy: object) -> None:
         """Replace the discovery implementation used by this registry."""
-        self._discovery = strategy
+        self._discovery = strategy  # type: ignore[assignment]
 
     def discover(self, request: DiscoveryRequest) -> DiscoveryResult:
         """Run the current discovery strategy against this registry."""
@@ -466,9 +619,7 @@ class ToolRegistry:
         servers: Iterable[str] | None = None,
         capabilities: Iterable[str] | None = None,
     ) -> ToolSnapshot:
-        """
-        Create an immutable ToolSnapshot containing only eligible, enabled tools.
-        """
+        """Create an immutable ToolSnapshot containing only eligible, enabled tools."""
         tools = self.get_tools(servers=servers, capabilities=capabilities, enabled_only=True)
         return ToolSnapshot(tools=tools)
 
@@ -499,6 +650,8 @@ class ToolRegistry:
             "enabled_tools": sum(1 for m in self._tools.values() if m.enabled),
             "disabled_tools": sum(1 for m in self._tools.values() if not m.enabled),
             "unavailable_tools": sum(1 for m in self._tools.values() if not m.available),
+            "indexed_tools": len(self._semantic_index.indexed_tool_names),
+            "embedding_model": self._semantic_index.embedder.model_name,
             "servers": {srv: sorted(tools) for srv, tools in sorted(servers.items())},
             "capabilities": {cap: sorted(tools) for cap, tools in sorted(capabilities.items())},
         }

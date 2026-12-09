@@ -299,17 +299,23 @@ Example output:
         if decision.get("action") != "respond":
             return decision
 
-        for capability, pattern in _CAPABILITY_INTENT_PATTERNS.items():
-            if pattern.search(user_message):
-                return {
-                    **decision,
-                    "action": "delegate",
-                    "response": "",
-                    "task_type": f"{capability}_task",
-                    "capabilities": [capability],
-                    "worker_instruction": user_message,
-                    "reason": f"The request matches the {capability} capability and must be handled with its MCP tools.",
-                }
+        matched_caps = [
+            capability
+            for capability, pattern in _CAPABILITY_INTENT_PATTERNS.items()
+            if pattern.search(user_message)
+        ]
+        if matched_caps:
+            return {
+                **decision,
+                "action": "delegate",
+                "response": "",
+                "task_type": f"{matched_caps[0]}_task" if len(matched_caps) == 1 else "multi_capability_task",
+                "capabilities": matched_caps,
+                "worker_instruction": user_message,
+                "reason": (
+                    f"The request matches {', '.join(matched_caps)} and must be handled with MCP tools."
+                ),
+            }
 
         return decision
 

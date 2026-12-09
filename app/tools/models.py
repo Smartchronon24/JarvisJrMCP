@@ -145,6 +145,12 @@ class ToolMetadata:
     def search_text(self) -> str:
         return " ".join(self.search_terms)
 
+    @property
+    def semantic_profile(self) -> str:
+        """Return the structured semantic profile text for this tool."""
+        from app.tools.semantic import format_semantic_profile
+        return format_semantic_profile(self)
+
     # ------------------------------------------------------------------ #
     #  Convenience                                                         #
     # ------------------------------------------------------------------ #
