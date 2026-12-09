@@ -36,3 +36,6 @@ Thumbs.db
 *.svg
 *.json
 Implementation_Reports/
+
+# Claude Code agent worktrees
+.claude/worktrees/
