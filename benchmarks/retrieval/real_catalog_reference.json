@@ -1,0 +1,238 @@
+[
+{
+"name": "memory__create_entities",
+"description": "Create multiple new entities in the knowledge graph. An entity whose name already exists, or repeats an earlier entity in the same call, is skipped and its observations are not added; the result lists the skipped names in `skipped`. Use add_observations to add observations to an existing entity."
+},
+{
+"name": "memory__create_relations",
+"description": "Create multiple new relations between entities in the knowledge graph. Relations should be in active voice. A relation already in the graph, or that repeats an earlier relation in the same call, is skipped; the result lists the skipped relations in `skipped`."
+},
+{
+"name": "memory__add_observations",
+"description": "Add new observations to existing entities in the knowledge graph"
+},
+{
+"name": "memory__delete_entities",
+"description": "Delete whole entities from the knowledge graph, together with every relation that points to or from them and all their observations. Use it only to remove an entity entirely; to remove a link between two entities and keep both, use delete_relations, and to remove facts from an entity, use delete_obs"
+},
+{
+"name": "memory__delete_observations",
+"description": "Delete specific observations from entities in the knowledge graph"
+},
+{
+"name": "memory__delete_relations",
+"description": "Delete specific relations (from, to, relationType) from the knowledge graph and keep the entities they connect. Each relation must match an existing one exactly on all three fields; if unsure, call open_nodes (or search_nodes) first to read the stored relationType. Use it to remove a link between tw"
+},
+{
+"name": "memory__read_graph",
+"description": "Read the entire knowledge graph: every entity with its observations, and every relation. The result grows with the graph, so use this only when you need everything; prefer search_nodes to find entities by keyword and open_nodes to read entities whose names you know."
+},
+{
+"name": "memory__search_nodes",
+"description": "Search the knowledge graph for entities whose name, type or observations contain the query (case-insensitive). Use this when you have a keyword, a topic or part of a name but not the exact entity names. Prefer open_nodes when you already know the exact names, and use read_graph only when you need th"
+},
+{
+"name": "memory__open_nodes",
+"description": "Retrieve specific entities by their exact names, with every relation that touches one of them. Use this when you already know the names (from the conversation, or from an earlier search_nodes or read_graph result); it is the cheapest way to read entities you can name. Prefer search_nodes when you on"
+},
+{
+"name": "filesystem__read_file",
+"description": "Read the complete contents of a file as text. DEPRECATED: Use read_text_file instead."
+},
+{
+"name": "filesystem__read_text_file",
+"description": "Read the complete contents of a file from the file system as text. Handles various text encodings and provides detailed error messages if the file cannot be read. Use this tool when you need to examine the contents of a single file. Use the 'head' parameter to read only the first N lines of a file, "
+},
+{
+"name": "filesystem__read_media_file",
+"description": "Read a file and return it as a base64-encoded content block with its MIME type. Image and audio files are returned as image/audio content; any other file type is returned as an embedded resource. Only works within allowed directories."
+},
+{
+"name": "filesystem__read_multiple_files",
+"description": "Read the contents of multiple files simultaneously. This is more efficient than reading files one by one when you need to analyze or compare multiple files. Each file's content is returned with its path as a reference. Failed reads for individual files won't stop the entire operation. Only works wit"
+},
+{
+"name": "filesystem__write_file",
+"description": "Create a new file or completely overwrite an existing file with new content. Use with caution as it will overwrite existing files without warning. Handles text content with proper encoding. Only works within allowed directories."
+},
+{
+"name": "filesystem__append_file",
+"description": "Append text to the end of a file, creating the file if it does not exist. The existing content is never changed or replaced. The text is appended exactly as given, with no newline added before or after it, so end it with a newline if the next append should start on a new line. Only works within allo"
+},
+{
+"name": "filesystem__edit_file",
+"description": "Make line-based edits to a text file. Edits apply in order, each to the result of the ones before it, and each replaces the first match of its oldText with newText. oldText must match the file's text exactly, except that line endings (LF or CRLF) never matter and, when there is no exact match, a run"
+},
+{
+"name": "filesystem__create_directory",
+"description": "Create a new directory or ensure a directory exists. Can create multiple nested directories in one operation. If the directory already exists, this operation will succeed silently. Perfect for setting up directory structures for projects or ensuring required paths exist. Only works within allowed di"
+},
+{
+"name": "filesystem__list_directory",
+"description": "List the files and directories directly inside a path, each marked [FILE] or [DIR]. Use it to see what a directory contains; when you also need each entry's size or want entries sorted by size, use list_directory_with_sizes instead, and for a recursive view use directory_tree. Returns one line per e"
+},
+{
+"name": "filesystem__list_directory_with_sizes",
+"description": "List the files and directories directly inside a path with each file's size, marked [FILE] or [DIR], sorted by name or by size, largest first (sortBy). Use it when sizes matter, such as finding the largest files; for names only, use list_directory, which returns less text. Returns one line per entry"
+},
+{
+"name": "filesystem__directory_tree",
+"description": "Get a recursive tree view of files and directories as a JSON structure. Each entry includes 'name', 'type' (file/directory), and 'children' for directories. Files have no children array, while directories always have a children array (which may be empty), except at the last level when 'depth' limits"
+},
+{
+"name": "filesystem__move_file",
+"description": "Move or rename files and directories. Can move files between directories and rename them in a single operation. If the destination exists, the operation will fail. Works across different directories and can be used for simple renaming within the same directory. Both source and destination must be wi"
+},
+{
+"name": "filesystem__copy_file",
+"description": "Copy a file to a new location, without reading its content into the conversation. Copies one regular file, keeping its permissions and modification time; directories are not copied. If the destination exists, the operation will fail: it never overwrites. Both source and destination must be within al"
+},
+{
+"name": "filesystem__search_files",
+"description": "Find files and directories by NAME, not by content: this tool never reads or searches inside files. It walks the tree under 'path' and matches a glob pattern against each entry's path relative to 'path' (case-sensitive). Use '*.ext' to match entries directly under 'path', and '**/*.ext' or '**/name'"
+},
+{
+"name": "filesystem__get_file_info",
+"description": "Retrieve detailed metadata about a file or directory. Returns comprehensive information including size, creation time, last modified time, permissions, type and hard-link count. This tool is perfect for understanding file characteristics without reading the actual content. Only works within allowed "
+},
+{
+"name": "filesystem__list_allowed_directories",
+"description": "Returns the list of directories that this server is allowed to access. Subdirectories within these allowed directories are also accessible. Use this to understand which directories and their nested paths are available before trying to access files."
+},
+{
+"name": "playwright__browser_close",
+"description": "Close the browser and all open tabs."
+},
+{
+"name": "playwright__browser_resize",
+"description": "Resize the browser window"
+},
+{
+"name": "playwright__browser_console_messages",
+"description": "Returns all console messages"
+},
+{
+"name": "playwright__browser_handle_dialog",
+"description": "Handle a dialog"
+},
+{
+"name": "playwright__browser_emulate_media",
+"description": "Emulate CSS media features for the page, for example switch between the light and dark color scheme. Omitted parameters are left unchanged; null clears an override."
+},
+{
+"name": "playwright__browser_evaluate",
+"description": "Evaluate JavaScript expression on page or element"
+},
+{
+"name": "playwright__browser_file_upload",
+"description": "Upload one or multiple files"
+},
+{
+"name": "playwright__browser_drop",
+"description": "Drop files or MIME-typed data onto an element, as if dragged from outside the page. At least one of \"paths\" or \"data\" must be provided."
+},
+{
+"name": "playwright__browser_find",
+"description": "Search the accessibility snapshot of the current page for text or a regular expression. Returns matching snapshot nodes with a few lines of surrounding context (like search snippets), each shown under its path from the root of the tree, which is cheaper than capturing the whole snapshot when you onl"
+},
+{
+"name": "playwright__browser_fill_form",
+"description": "Fill multiple form fields"
+},
+{
+"name": "playwright__browser_press_key",
+"description": "Press a key on the keyboard"
+},
+{
+"name": "playwright__browser_type",
+"description": "Type text into editable element"
+},
+{
+"name": "playwright__browser_navigate",
+"description": "Navigate to a URL"
+},
+{
+"name": "playwright__browser_navigate_back",
+"description": "Go back to the previous page in the history"
+},
+{
+"name": "playwright__browser_network_requests",
+"description": "Returns a numbered list of network requests since loading the page. Use browser_network_request with the number to get full details."
+},
+{
+"name": "playwright__browser_network_request",
+"description": "Returns full details (headers and body) of a single network request, or a single part if `part` is set. Use the number from browser_network_requests."
+},
+{
+"name": "playwright__browser_run_code_unsafe",
+"description": "Run a Playwright code snippet. Unsafe: executes arbitrary JavaScript in the Playwright server process and is RCE-equivalent."
+},
+{
+"name": "playwright__browser_take_screenshot",
+"description": "Take a screenshot of the current page. Use browser_snapshot for actions by default. With the vision capability enabled, use screenshot coordinates with the coordinate-based mouse tools for elements not exposed in the accessibility snapshot."
+},
+{
+"name": "playwright__browser_snapshot",
+"description": "Capture accessibility snapshot of the current page, this is better than screenshot"
+},
+{
+"name": "playwright__browser_click",
+"description": "Perform click on a web page"
+},
+{
+"name": "playwright__browser_drag",
+"description": "Perform drag and drop between two elements"
+},
+{
+"name": "playwright__browser_hover",
+"description": "Hover over element on page"
+},
+{
+"name": "playwright__browser_select_option",
+"description": "Select an option in a dropdown"
+},
+{
+"name": "playwright__browser_tabs",
+"description": "List, create, close, or select a browser tab."
+},
+{
+"name": "playwright__browser_wait_for",
+"description": "Wait for text to appear or disappear or a specified time to pass. When both text and textGone are provided, waits for the first one to happen"
+},
+{
+"name": "terminal__type",
+"description": "Send text input to the terminal. Text is written exactly as provided - no Enter key is sent automatically. To execute a command, use type() followed by sendKey('Enter'). Example workflow: type('ls -la') \u2192 sendKey('Enter') \u2192 getContent(). Prefer this terminal over non-interactive shell tools when a c"
+},
+{
+"name": "terminal__sendKey",
+"description": "Send a special key or key combination to the terminal. Common keys: Enter, Tab, Escape, Backspace, Delete, ArrowUp/Down/Left/Right, Home, End, PageUp, PageDown. Control sequences: Ctrl+C (interrupt), Ctrl+D (EOF), Ctrl+Z (suspend), Ctrl+L (clear screen), Ctrl+A (line start), Ctrl+E (line end), Ctrl+"
+},
+{
+"name": "terminal__getContent",
+"description": "Get terminal content as plain text. Use after sending commands to see output. Returns full scrollback buffer by default (up to 1000 lines). Set visibleOnly=true for just the current viewport. Prefer this over takeScreenshot for reading command output. Pass sessionId to read a specific session."
+},
+{
+"name": "terminal__takeScreenshot",
+"description": "Capture terminal state. Format 'text' (default) returns plain JSON with content, cursor, dimensions. Format 'ansi' returns JSON with ANSI color escape codes preserved in the content field. Format 'png' returns a color screenshot image."
+},
+{
+"name": "terminal__startRecording",
+"description": "Start recording terminal output to an asciicast v2 file. Returns the recording ID and path where the file will be saved. Only one recording can be active at a time. Recording captures output from all active sessions in the process."
+},
+{
+"name": "terminal__stopRecording",
+"description": "Stop a recording and finalize the asciicast file. Returns metadata about the saved recording including the file path and duration."
+},
+{
+"name": "terminal__createSession",
+"description": "Create a new terminal session and return its metadata. Use the returned sessionId in subsequent type/sendKey/getContent/takeScreenshot calls to address this session. The default session created on first use is separate from sessions created here."
+},
+{
+"name": "terminal__listSessions",
+"description": "List all active terminal sessions, including the default session. Returns session metadata and the configured limits."
+},
+{
+"name": "terminal__destroySession",
+"description": "Destroy a terminal session by ID. The default session cannot be destroyed."
+}
+]

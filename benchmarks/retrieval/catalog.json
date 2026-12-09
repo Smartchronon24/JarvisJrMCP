@@ -1,0 +1,464 @@
+[
+{
+"name": "whatsapp__search_contacts",
+"server": "whatsapp",
+"tool_name": "search_contacts",
+"capability": "communication",
+"description": "Search WhatsApp contacts by name or phone number.",
+"input_schema": {
+"type": "object",
+"properties": {
+"query": {
+"type": "string",
+"description": "Search term to match against contact names or phone numbers"
+}
+},
+"required": [
+"query"
+]
+}
+},
+{
+"name": "whatsapp__list_chats",
+"server": "whatsapp",
+"tool_name": "list_chats",
+"capability": "communication",
+"description": "Get WhatsApp chats matching specified criteria.\n\nReturns:\nChat dictionaries with jid, name, is_group, last_message, and unread.",
+"input_schema": {
+"type": "object",
+"properties": {
+"query": {
+"type": "string",
+"description": "Search term to filter chats by name or JID"
+},
+"limit": {
+"type": "string",
+"description": "Max chats to return"
+}
+},
+"required": []
+}
+},
+{
+"name": "whatsapp__list_messages",
+"server": "whatsapp",
+"tool_name": "list_messages",
+"capability": "communication",
+"description": "Get WhatsApp messages matching specified criteria with optional context.",
+"input_schema": {
+"type": "object",
+"properties": {
+"chat_jid": {
+"type": "string",
+"description": "Chat JID to filter by"
+},
+"query": {
+"type": "string",
+"description": "Search term"
+}
+},
+"required": []
+}
+},
+{
+"name": "whatsapp__send_message",
+"server": "whatsapp",
+"tool_name": "send_message",
+"capability": "communication",
+"description": "Send a WhatsApp message to a person or group. For group chats use the JID.",
+"input_schema": {
+"type": "object",
+"properties": {
+"recipient": {
+"type": "string",
+"description": "Phone number or JID (e.g. group JID @g.us)"
+},
+"message": {
+"type": "string",
+"description": "The message text to send"
+}
+},
+"required": [
+"recipient",
+"message"
+]
+}
+},
+{
+"name": "whatsapp__send_file",
+"server": "whatsapp",
+"tool_name": "send_file",
+"capability": "communication",
+"description": "Send a file (image, video, document) via WhatsApp, optionally with a caption. Instead of needing a separate follow-up send_message call.",
+"input_schema": {
+"type": "object",
+"properties": {
+"recipient": {
+"type": "string",
+"description": "Recipient phone or JID"
+},
+"media_path": {
+"type": "string",
+"description": "Absolute path to media file"
+}
+},
+"required": [
+"recipient",
+"media_path"
+]
+}
+},
+{
+"name": "whatsapp__send_audio_message",
+"server": "whatsapp",
+"tool_name": "send_audio_message",
+"capability": "communication",
+"description": "Send any audio file as a WhatsApp audio message to the specified recipient.",
+"input_schema": {
+"type": "object",
+"properties": {
+"recipient": {
+"type": "string",
+"description": "Recipient phone or JID"
+},
+"media_path": {
+"type": "string",
+"description": "Path to audio file"
+}
+},
+"required": [
+"recipient",
+"media_path"
+]
+}
+},
+{
+"name": "whatsapp__send_reaction",
+"server": "whatsapp",
+"tool_name": "send_reaction",
+"capability": "communication",
+"description": "Send (or remove) a reaction to a WhatsApp message.",
+"input_schema": {
+"type": "object",
+"properties": {
+"recipient": {
+"type": "string",
+"description": "Chat JID"
+},
+"message_id": {
+"type": "string",
+"description": "Target message ID"
+},
+"emoji": {
+"type": "string",
+"description": "Reaction emoji"
+}
+},
+"required": [
+"recipient",
+"message_id",
+"emoji"
+]
+}
+},
+{
+"name": "whatsapp__mark_messages_read",
+"server": "whatsapp",
+"tool_name": "mark_messages_read",
+"capability": "communication",
+"description": "Mark selected WhatsApp messages as read and send read receipts.",
+"input_schema": {
+"type": "object",
+"properties": {
+"message_ids": {
+"type": "string",
+"description": "Message IDs"
+},
+"chat_jid": {
+"type": "string",
+"description": "Chat JID"
+}
+},
+"required": [
+"message_ids",
+"chat_jid"
+]
+}
+},
+{
+"name": "whatsapp__download_media",
+"server": "whatsapp",
+"tool_name": "download_media",
+"capability": "communication",
+"description": "Download media from a WhatsApp message and get the local file path.",
+"input_schema": {
+"type": "object",
+"properties": {
+"message_id": {
+"type": "string",
+"description": "Message ID"
+},
+"chat_jid": {
+"type": "string",
+"description": "Chat JID"
+}
+},
+"required": [
+"message_id",
+"chat_jid"
+]
+}
+},
+{
+"name": "exa__web_search_exa",
+"server": "exa",
+"tool_name": "web_search_exa",
+"capability": "web_research",
+"description": "Search the web using Exa neural search for relevant information, products, specs, and research.",
+"input_schema": {
+"type": "object",
+"properties": {
+"query": {
+"type": "string",
+"description": "Search query"
+},
+"num_results": {
+"type": "string",
+"description": "Number of results"
+}
+},
+"required": [
+"query"
+]
+}
+},
+{
+"name": "exa__product_search_exa",
+"server": "exa",
+"tool_name": "product_search_exa",
+"capability": "web_research",
+"description": "Find and compare product specifications, reviews, and pricing across retailers using Exa.",
+"input_schema": {
+"type": "object",
+"properties": {
+"query": {
+"type": "string",
+"description": "Product comparison or search query"
+}
+},
+"required": [
+"query"
+]
+}
+},
+{
+"name": "tavily__tavily_search",
+"server": "tavily",
+"tool_name": "tavily_search",
+"capability": "web_research",
+"description": "Search the web using Tavily for real-time news and current events.",
+"input_schema": {
+"type": "object",
+"properties": {
+"query": {
+"type": "string",
+"description": "Search query"
+}
+},
+"required": [
+"query"
+]
+}
+},
+{
+"name": "firecrawl__firecrawl_scrape",
+"server": "firecrawl",
+"tool_name": "firecrawl_scrape",
+"capability": "web_research",
+"description": "Scrape and extract clean article and markdown content from a URL.",
+"input_schema": {
+"type": "object",
+"properties": {
+"url": {
+"type": "string",
+"description": "URL of webpage or article to extract"
+}
+},
+"required": [
+"url"
+]
+}
+},
+{
+"name": "filesystem__read_file",
+"server": "filesystem",
+"tool_name": "read_file",
+"capability": "filesystem",
+"description": "Read the contents of a file from disk.",
+"input_schema": {
+"type": "object",
+"properties": {
+"path": {
+"type": "string",
+"description": "Filesystem path to read"
+}
+},
+"required": [
+"path"
+]
+}
+},
+{
+"name": "filesystem__write_file",
+"server": "filesystem",
+"tool_name": "write_file",
+"capability": "filesystem",
+"description": "Write content to a file on disk.",
+"input_schema": {
+"type": "object",
+"properties": {
+"path": {
+"type": "string",
+"description": "Filesystem path to write"
+},
+"content": {
+"type": "string",
+"description": "File content"
+}
+},
+"required": [
+"path",
+"content"
+]
+}
+},
+{
+"name": "filesystem__list_directory",
+"server": "filesystem",
+"tool_name": "list_directory",
+"capability": "filesystem",
+"description": "List the contents of a local directory.",
+"input_schema": {
+"type": "object",
+"properties": {
+"path": {
+"type": "string",
+"description": "Directory path"
+}
+},
+"required": [
+"path"
+]
+}
+},
+{
+"name": "memory__search_nodes",
+"server": "memory",
+"tool_name": "search_nodes",
+"capability": "memory",
+"description": "Search memory for stored entities, preferences, and relationships.",
+"input_schema": {
+"type": "object",
+"properties": {
+"query": {
+"type": "string",
+"description": "Memory search query"
+}
+},
+"required": [
+"query"
+]
+}
+},
+{
+"name": "memory__read_graph",
+"server": "memory",
+"tool_name": "read_graph",
+"capability": "memory",
+"description": "Read the full stored memory knowledge graph.",
+"input_schema": {
+"type": "object",
+"properties": {},
+"required": []
+}
+},
+{
+"name": "memory__delete_entities",
+"server": "memory",
+"tool_name": "delete_entities",
+"capability": "memory",
+"description": "Delete entities from persistent memory by name.",
+"input_schema": {
+"type": "object",
+"properties": {
+"entityNames": {
+"type": "string",
+"description": "Entities to remove"
+}
+},
+"required": [
+"entityNames"
+]
+}
+},
+{
+"name": "playwright__browser_navigate",
+"server": "playwright",
+"tool_name": "browser_navigate",
+"capability": "browser",
+"description": "Navigate the browser to a URL for interactive automation.",
+"input_schema": {
+"type": "object",
+"properties": {
+"url": {
+"type": "string",
+"description": "Target URL"
+}
+},
+"required": [
+"url"
+]
+}
+},
+{
+"name": "terminal__createSession",
+"server": "terminal",
+"tool_name": "createSession",
+"capability": "terminal",
+"description": "Create a new PTY terminal session.",
+"input_schema": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"description": "Session identifier"
+}
+},
+"required": []
+}
+},
+{
+"name": "terminal__type",
+"server": "terminal",
+"tool_name": "type",
+"capability": "terminal",
+"description": "Type a shell command into an active terminal session.",
+"input_schema": {
+"type": "object",
+"properties": {
+"session_id": {
+"type": "string",
+"description": "Session ID"
+},
+"text": {
+"type": "string",
+"description": "Command text"
+}
+},
+"required": [
+"session_id",
+"text"
+]
+}
+}
+]
