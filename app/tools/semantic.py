@@ -24,6 +24,7 @@ import abc
 import logging
 import os
 import re
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,6 +61,8 @@ DEFAULT_SEMANTIC_SCORE_THRESHOLD = float(
     os.environ.get("JARVIS_SEMANTIC_SCORE_THRESHOLD", "0.25")
 )
 DEFAULT_RELATIVE_SCORE_RATIO = 0.35
+EMBEDDING_TIMEOUT_SECONDS = float(os.environ.get("JARVIS_EMBEDDING_TIMEOUT", "30"))
+EMBEDDING_RETRY_SECONDS = float(os.environ.get("JARVIS_EMBEDDING_RETRY_SECONDS", "60"))
 
 _POINT_NAMESPACE = uuid.UUID("7f9c2a14-6b2e-4f13-9c8a-21e9f0c41d38")
 
@@ -208,7 +211,7 @@ def _infer_semantic_facets(
     is_memory_tool = "memory" in domains
     is_browser_tool = "browser" in domains
 
-    if "audio" in name_words or "voice" in name_words:
+    if ({"audio", "voice"} & name_words) and ({"send", "post", "share", "upload"} & name_words):
         actions.append("send_audio")
         roles.append(
             "Sends an audio clip or spoken voice recording to a recipient."
@@ -314,7 +317,9 @@ def _infer_semantic_facets(
 
     # --- Web content / URL / article extraction ---
     is_url_extractor = (
-        ({"scrape", "extract", "crawl", "read_url", "fetch_url", "get_contents"} & name_words)
+        ({"scrape", "extract", "crawl"} & name_words)
+        or ("contents" in name_words and "web_research" in domains)
+        or ("url" in name_words and ({"read", "fetch", "get"} & name_words))
         or (
             "web_research" in domains
             and ({"url", "urls"} & param_word_set)
@@ -349,9 +354,9 @@ def _infer_semantic_facets(
     )
     if is_web_search:
         actions.append("web_search_research")
-        if server_lower == "exa":
+        if {"product", "products"} & (name_words | set(re.findall(r"[a-z0-9]+", full_desc))):
             roles.append(
-                "Performs neural and semantic web search and research via Exa to investigate "
+                "Performs web search and research to investigate "
                 "current topics, gather key facts, find and compare products, specifications, "
                 "pricing, reviews, and authoritative sources."
             )
@@ -499,12 +504,22 @@ class ToolEmbedder(abc.ABC):
         raise NotImplementedError
 
 
+class EmbeddingUnavailable(RuntimeError):
+    """The embedding backend failed recently and is cooling down."""
+
+
+# Failure cooldowns shared by embedders that talk to the same host and model.
+_embedding_outages: dict[Any, float] = {}
+
+
 class OllamaEmbedder(ToolEmbedder):
     """
     Default embedder encoding tool profiles and queries with
     ``nomic-embed-text:latest`` via the Ollama client.
 
-    Never probes or checks whether Ollama models are online beforehand.
+    Never probes models beforehand. Calls are time-limited, and after a failure
+    further calls are skipped for ``EMBEDDING_RETRY_SECONDS`` so that discovery
+    falls back to its deterministic leg without waiting on every request.
     """
 
     def __init__(
@@ -518,12 +533,33 @@ class OllamaEmbedder(ToolEmbedder):
         self.model_name = self.model
         self._host = host
         self._client = client
+        self._outage_key: Any = (host, self.model) if client is None else id(self)
 
     def _get_client(self) -> Any:
         if self._client is None:
             from ollama import Client
-            self._client = Client(host=self._host) if self._host else Client()
+            if self._host:
+                self._client = Client(host=self._host, timeout=EMBEDDING_TIMEOUT_SECONDS)
+            else:
+                self._client = Client(timeout=EMBEDDING_TIMEOUT_SECONDS)
         return self._client
+
+    def _embed(self, payload: str | list[str]) -> Any:
+        if time.monotonic() < _embedding_outages.get(self._outage_key, 0.0):
+            raise EmbeddingUnavailable(f"{self.model} is cooling down after a failure.")
+        try:
+            response = self._get_client().embed(model=self.model, input=payload)
+        except Exception as exc:
+            _embedding_outages[self._outage_key] = time.monotonic() + EMBEDDING_RETRY_SECONDS
+            logger.warning(
+                "Semantic tool search is unavailable (%s: %s). Using deterministic search only; "
+                "retrying in %.0fs. Check that Ollama is running and '%s' is pulled.",
+                type(exc).__name__, exc, EMBEDDING_RETRY_SECONDS, self.model,
+            )
+            raise
+        if _embedding_outages.pop(self._outage_key, None) is not None:
+            logger.info("Semantic tool search recovered (%s).", self.model)
+        return response
 
     @staticmethod
     def _extract_vectors(response: Any) -> list[list[float]]:
@@ -537,8 +573,7 @@ class OllamaEmbedder(ToolEmbedder):
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         if not texts:
             return []
-        client = self._get_client()
-        response = client.embed(model=self.model, input=list(texts))
+        response = self._embed(list(texts))
         vectors = self._extract_vectors(response)
         if len(vectors) != len(texts):
             raise ValueError(
@@ -547,8 +582,7 @@ class OllamaEmbedder(ToolEmbedder):
         return vectors
 
     def embed_query(self, text: str) -> list[float]:
-        client = self._get_client()
-        response = client.embed(model=self.model, input=text)
+        response = self._embed(text)
         vectors = self._extract_vectors(response)
         if not vectors:
             raise ValueError(f"Empty query embedding returned from {self.model}.")
@@ -621,6 +655,7 @@ class QdrantToolIndex:
         self._vector_size: int | None = None
         self._indexed_names: set[str] = set()
         self._pending_names: set[str] = set()
+        self._orphans_pruned = False
         self._client = self._init_client(
             qdrant_client=qdrant_client,
             qdrant_path=qdrant_path,
@@ -748,9 +783,9 @@ class QdrantToolIndex:
         try:
             vectors = self._embedder.embed_documents(texts)
         except Exception as exc:
-            for meta in tool_list:
-                self._pending_names.add(meta.name)
-            logger.debug(
+            self._pending_names.update(meta.name for meta in tool_list)
+            logger.log(
+                logging.DEBUG if isinstance(exc, EmbeddingUnavailable) else logging.WARNING,
                 "Deferred semantic indexing for %d tool(s) (%s): %s",
                 len(tool_list),
                 self._embedder.model_name,
@@ -761,7 +796,6 @@ class QdrantToolIndex:
         if not vectors:
             return 0
 
-        self._ensure_collection(len(vectors[0]))
         points = [
             PointStruct(
                 id=_point_id(meta.name),
@@ -770,7 +804,13 @@ class QdrantToolIndex:
             )
             for meta, prof, vec in zip(tool_list, resolved_profiles, vectors)
         ]
-        self._client.upsert(collection_name=self._collection_name, points=points)
+        try:
+            self._ensure_collection(len(vectors[0]))
+            self._client.upsert(collection_name=self._collection_name, points=points)
+        except Exception as exc:
+            self._pending_names.update(meta.name for meta in tool_list)
+            logger.warning("Could not write %d tool(s) to the Qdrant index: %s", len(tool_list), exc)
+            return 0
 
         for meta in tool_list:
             self._indexed_names.add(meta.name)
@@ -782,9 +822,9 @@ class QdrantToolIndex:
         """Delete a tool vector from QdrantDB when unregistered."""
         self._indexed_names.discard(name)
         self._pending_names.discard(name)
-        if not self._client.collection_exists(self._collection_name):
-            return
         try:
+            if not self._client.collection_exists(self._collection_name):
+                return
             self._client.delete(
                 collection_name=self._collection_name,
                 points_selector=PointIdsList(points=[_point_id(name)]),
@@ -797,7 +837,11 @@ class QdrantToolIndex:
         self.update_tools_state([meta])
 
     def update_tools_state(self, tools: Iterable[ToolMetadata]) -> None:
-        if not self._client.collection_exists(self._collection_name):
+        try:
+            if not self._client.collection_exists(self._collection_name):
+                return
+        except Exception as exc:
+            logger.warning("Could not reach the Qdrant index: %s", exc)
             return
         for meta in tools:
             if meta.name not in self._indexed_names:
@@ -838,6 +882,38 @@ class QdrantToolIndex:
         tool_list = list(tools)
         if tool_list:
             self.index_tools(tool_list, profiles)
+
+    def _prune_orphans(self, registered_names: set[str]) -> None:
+        """Once per process, drop stored vectors for tools that are no longer registered.
+
+        A persistent collection can outlive the tools it describes, and such
+        points would otherwise fill the top-k results and then be discarded.
+        """
+        if self._orphans_pruned:
+            return
+        self._orphans_pruned = True
+        orphan_ids: list[Any] = []
+        offset: Any = None
+        while True:
+            points, offset = self._client.scroll(
+                collection_name=self._collection_name,
+                limit=256,
+                offset=offset,
+                with_payload=["name"],
+                with_vectors=False,
+            )
+            orphan_ids.extend(
+                point.id for point in points
+                if (point.payload or {}).get("name") not in registered_names
+            )
+            if offset is None:
+                break
+        if orphan_ids:
+            self._client.delete(
+                collection_name=self._collection_name,
+                points_selector=PointIdsList(points=orphan_ids),
+            )
+            logger.info("Removed %d stale tool(s) from the Qdrant index.", len(orphan_ids))
 
     def ensure_indexed(
         self,
@@ -890,8 +966,13 @@ class QdrantToolIndex:
         if not eligible_tools:
             return []
 
-        self.ensure_indexed(eligible_tools, registry.semantic_profiles)
-        if not self._client.collection_exists(self._collection_name):
+        try:
+            self.ensure_indexed(eligible_tools, registry.semantic_profiles)
+            if not self._client.collection_exists(self._collection_name):
+                return []
+            self._prune_orphans({meta.name for meta in registry.get_tools()})
+        except Exception as exc:
+            logger.warning("Could not prepare the Qdrant index for search: %s", exc)
             return []
 
         try:
@@ -929,14 +1010,18 @@ class QdrantToolIndex:
 
         qdrant_filter = Filter(must=conditions) if conditions else None
 
-        response = self._client.query_points(
-            collection_name=self._collection_name,
-            query=query_vector,
-            query_filter=qdrant_filter,
-            limit=limit,
-            score_threshold=self._score_threshold,
-            with_payload=True,
-        )
+        try:
+            response = self._client.query_points(
+                collection_name=self._collection_name,
+                query=query_vector,
+                query_filter=qdrant_filter,
+                limit=limit,
+                score_threshold=self._score_threshold,
+                with_payload=True,
+            )
+        except Exception as exc:
+            logger.warning("Qdrant search failed; using deterministic results only: %s", exc)
+            return []
 
         points = list(response.points or [])
         if not points:
@@ -979,6 +1064,7 @@ __all__ = [
     "ToolEmbedder",
     "OllamaEmbedder",
     "CallableEmbedder",
+    "EmbeddingUnavailable",
     "coerce_embedder",
     "QdrantToolIndex",
 ]

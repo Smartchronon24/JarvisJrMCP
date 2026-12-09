@@ -205,3 +205,24 @@ node --test claudex-studio/*.test.js
 ## License
 
 MIT License
+
+## Hybrid tool retrieval
+
+Tool discovery combines the top 5 semantic matches from a Qdrant index with the top 5
+deterministic matches. Embeddings run locally through Ollama, so pull the model once:
+
+```
+ollama pull nomic-embed-text
+```
+
+If Ollama or the model is unavailable, Jarvis logs a warning, uses deterministic search,
+and retries automatically.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `JARVIS_EMBEDDING_MODEL` | `nomic-embed-text:latest` | Embedding model |
+| `JARVIS_EMBEDDING_TIMEOUT` | `30` | Seconds allowed for one embedding call |
+| `JARVIS_EMBEDDING_RETRY_SECONDS` | `60` | Wait after a failure before trying again |
+| `JARVIS_QDRANT_PATH` | in memory | Folder for a persistent local index |
+| `JARVIS_QDRANT_URL` | unset | Use a Qdrant server instead |
+| `JARVIS_SEMANTIC_SCORE_THRESHOLD` | `0.25` | Minimum semantic similarity |

@@ -290,7 +290,10 @@ class JarvisAgent:
                 print(f"  [ERROR] Failed to list tools for '{server_name}': {exc}")
 
         if discovered_mcp_pairs:
-            tool_registry.register_mcp_tools(discovered_mcp_pairs, available=True)
+            # Embedding is blocking network I/O; keep the event loop responsive.
+            await asyncio.to_thread(
+                tool_registry.register_mcp_tools, discovered_mcp_pairs, available=True
+            )
 
         # All connected servers are enabled by default
         self.enabled_mcps = set(connected)
@@ -783,7 +786,8 @@ class JarvisAgent:
         if not resolved_servers:
             candidate_snapshot = ToolSnapshot(tools=[])
         else:
-            discovered_tools = tool_registry.search_tools(
+            discovered_tools = await asyncio.to_thread(
+                tool_registry.search_tools,
                 search_query,
                 servers=resolved_servers,
                 enabled_only=True,

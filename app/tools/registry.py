@@ -248,6 +248,22 @@ class ToolRegistry:
         Convenience method: build a ``ToolMetadata`` from a raw MCP tool
         object, register it, and populate the QdrantDB vector index.
         """
+        meta = self._build_mcp_metadata(
+            server_name, mcp_tool, available=available, enabled=enabled, capability=capability
+        )
+        self.register_tool(meta)
+        return meta
+
+    @staticmethod
+    def _build_mcp_metadata(
+        server_name: str,
+        mcp_tool: object,
+        *,
+        available: bool,
+        enabled: bool,
+        capability: str | None = None,
+    ) -> ToolMetadata:
+        """Validate a raw MCP tool object and build its ``ToolMetadata``."""
         raw_name = getattr(mcp_tool, "name", None)
         if not isinstance(raw_name, str) or not raw_name.strip():
             raise ToolMetadataError("MCP tool name must be a non-empty string")
@@ -280,7 +296,6 @@ class ToolRegistry:
             enabled=enabled,
             available=available,
         )
-        self.register_tool(meta)
         return meta
 
     def register_mcp_tools(
@@ -293,25 +308,15 @@ class ToolRegistry:
         """Batch-build ``ToolMetadata`` from ``(server_name, mcp_tool)`` pairs and index in QdrantDB."""
         metas: list[ToolMetadata] = []
         for server_name, mcp_tool in server_tools:
-            raw_name: str = mcp_tool.name  # type: ignore[attr-defined]
-            description: str = getattr(mcp_tool, "description", "") or ""
-            input_schema: dict = (
-                getattr(mcp_tool, "inputSchema", None)
-                or getattr(mcp_tool, "input_schema", None)
-                or {}
-            )
-            metas.append(
-                ToolMetadata(
-                    name=f"{server_name}__{raw_name}",
-                    server=server_name,
-                    tool_name=raw_name,
-                    capability=_classify_server(server_name),
-                    description=description,
-                    input_schema=input_schema,
-                    enabled=enabled,
-                    available=available,
+            try:
+                metas.append(
+                    self._build_mcp_metadata(
+                        server_name, mcp_tool, available=available, enabled=enabled
+                    )
                 )
-            )
+            except ToolMetadataError as exc:
+                # One malformed tool must not stop the rest of the catalog loading.
+                logger.warning("Skipping invalid tool from '%s': %s", server_name, exc)
         if metas:
             self.register_tools(metas)
         return metas
