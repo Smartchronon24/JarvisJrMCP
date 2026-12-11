@@ -247,6 +247,34 @@ from local pages only, so other websites can't drive Jarvis.
 | `JARVIS_MAX_OLD_TOOL_RESULT_CHARS` | `4000` | Size limit for tool results from earlier turns |
 | `JARVIS_MAX_TOOL_RESULT_CHARS` | `20000` | Size limit for tool results in the current turn |
 
+## Tool call approval
+
+Jarvis asks before it runs any MCP tool, the way Claude Code and GitHub Copilot do. When the
+agent wants to call a tool, the chat pauses and a card above the message box shows the server,
+the tool and its arguments, with **Deny** and **Approve** buttons. Esc also denies.
+
+- **Deny:** the tool does not run, and the model is told you declined it.
+- **Stop:** pressing Stop while a card is waiting cancels that call and any queued after it.
+- **No answer:** after 5 minutes the call counts as denied.
+- **Another page:** if you are on Settings or Activity, the Home menu item shows an
+  *Approve* badge and the tab title starts with *(Approval needed)*.
+
+The **Tool calls** switch in the chat header picks the mode. **Manual** asks for every call;
+**Auto** runs them without asking. A change applies from the next tool call, even within a
+running request. Jarvis always starts in Manual after a restart, so Auto is never left on by
+accident. The Activity page and the pipeline view show whether each call was approved by you or
+ran in Auto mode.
+
+Waiting for an answer uses no model credits: the model's reply has already arrived, and the
+next model call is made only after you answer.
+
+The terminal chat and the gateway used by external coding agents run tools without this card.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `JARVIS_TOOL_APPROVAL_MODE` | `manual` | Mode Jarvis starts in: `manual` or `auto` |
+| `JARVIS_TOOL_APPROVAL_TIMEOUT` | `300` | Seconds before an unanswered card counts as denied |
+
 ## Hybrid tool retrieval
 
 Each capability the router picks gets its own search, so a request spanning several (search

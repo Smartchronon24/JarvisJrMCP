@@ -23,6 +23,9 @@ class ChatInterface {
         // Pipeline state: kept in memory, never reconstructed from DOM
         this.currentPipeline = null;
 
+        // The tool call waiting for the user's answer: { id, node, timer }
+        this.approval = null;
+
         this.setupEventListeners();
         this.renderConversation();
 
@@ -39,6 +42,16 @@ class ChatInterface {
             } catch (e) {
                 console.warn('Cancel request failed:', e);
             }
+        });
+
+        // Tool call approval mode (Manual / Auto). The server holds the real value.
+        this.approvalModeSelect = document.getElementById('approval-mode-select');
+        this.approvalModeSelect?.addEventListener('change', () => this._setApprovalMode(this.approvalModeSelect.value));
+        this._loadApprovalMode();
+
+        // Coming back to Home with a card waiting: put focus on it.
+        appState.on('page_changed', (page) => {
+            if (page === 'home' && this.approval) this.approval.node.focus({ preventScroll: true });
         });
 
         // Hard 14: Fetch live model config from backend on startup
@@ -167,6 +180,8 @@ class ChatInterface {
             assistantMsg.content = `Connection error: ${err.message}`;
             this.renderConversation();
         } finally {
+            // A dropped stream ends the wait on the server too; don't leave buttons that do nothing.
+            this._hideApprovalCard();
             appState.setStreaming(false);
             // Hard 14: Refresh model info after request (model may have been active during stream)
             this._loadModelInfo();
@@ -254,6 +269,42 @@ class ChatInterface {
                 this.renderConversation();
                 break;
 
+            case 'tool_approval_required':
+                this._showApprovalCard(event);
+                if (this.currentPipeline) {
+                    this._updatePipelineStage(this.currentPipeline, {
+                        stage: `mcp__${event.id}`,
+                        status: 'awaiting',
+                        _is_mcp_call: true,
+                        _tool_name: event.tool,
+                        _server: event.server,
+                        _args: event.arguments,
+                    });
+                }
+                break;
+
+            case 'tool_approval_resolved': {
+                if (this.approval?.id === event.id) this._hideApprovalCard();
+                if (event.approved) break;
+                // A call that never ran still belongs in the activity log, so it shows what was refused.
+                const reason = {
+                    denied: 'Denied by you',
+                    timed_out: 'Not approved in time',
+                    cancelled: 'Stopped before it ran',
+                }[event.decision] || 'Not approved';
+                const exec = appState.addToolExecution(event.server, event.tool, event.arguments || {});
+                appState.failToolExecution(exec.id, reason);
+                if (this.currentPipeline) {
+                    this._updatePipelineStage(this.currentPipeline, {
+                        stage: `mcp__${event.id}`,
+                        status: 'denied',
+                        _is_mcp_call: true,
+                        _error: reason,
+                    });
+                }
+                break;
+            }
+
             case 'tool_call_start': {
                 const exec = appState.addToolExecution(
                     event.server,
@@ -272,6 +323,7 @@ class ChatInterface {
                         _tool_name: event.tool,
                         _server: event.server,
                         _args: event.arguments,
+                        _approval: event.approval,
                     });
                 }
                 break;
@@ -336,6 +388,187 @@ class ChatInterface {
                 // Hard 11: Pin the pipeline permanently after completion — don't auto-dismiss
                 this.currentPipeline = null;
                 break;
+        }
+    }
+
+    // =========================================================================
+    // Tool call approval — docked above the composer so it stays in view and
+    // survives renderConversation(), which rebuilds the message list.
+    // =========================================================================
+
+    async _loadApprovalMode() {
+        const select = this.approvalModeSelect;
+        if (!select) return;
+        try {
+            const response = await fetch('/api/settings/tool-approval');
+            const body = await response.json();
+            this._showApprovalMode(body.mode);
+            select.disabled = !body.available;
+            // The agent may still be connecting to MCP servers; try again shortly.
+            if (!body.available) setTimeout(() => this._loadApprovalMode(), 3000);
+        } catch (e) {
+            setTimeout(() => this._loadApprovalMode(), 3000);
+        }
+    }
+
+    _showApprovalMode(mode) {
+        const select = this.approvalModeSelect;
+        if (!select || !['manual', 'auto'].includes(mode)) return;
+        select.value = mode;
+        select.dataset.mode = mode;
+        select.title = mode === 'auto'
+            ? 'Auto: tool calls run without asking. Switch to Manual to approve each one.'
+            : 'Manual: you approve each tool call. Switch to Auto to let them run without asking.';
+    }
+
+    async _setApprovalMode(mode) {
+        const select = this.approvalModeSelect;
+        const previous = select.dataset.mode || 'manual';
+        select.disabled = true;
+        try {
+            const response = await fetch('/api/settings/tool-approval', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mode }),
+            });
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(body.error || `Server returned ${response.status}`);
+            this._showApprovalMode(body.mode);
+        } catch (error) {
+            // Never show a mode the server is not actually in.
+            this._showApprovalMode(previous);
+            window.alert(`Could not change the tool call mode: ${error.message}`);
+        } finally {
+            select.disabled = false;
+        }
+    }
+
+    _setApprovalAttention(on) {
+        // The card lives on Home. From another page, the nav badge and the tab title say Jarvis is waiting.
+        const homeNav = document.querySelector('.nav-item[data-page="home"]');
+        let badge = homeNav?.querySelector('.nav-approval-badge');
+        if (on && homeNav && !badge) {
+            badge = document.createElement('span');
+            badge.className = 'nav-approval-badge';
+            badge.textContent = 'Approve';
+            badge.title = 'A tool call is waiting for your approval';
+            homeNav.appendChild(badge);
+        } else if (!on && badge) {
+            badge.remove();
+        }
+        const prefix = '(Approval needed) ';
+        if (on && !document.title.startsWith(prefix)) document.title = prefix + document.title;
+        if (!on && document.title.startsWith(prefix)) document.title = document.title.slice(prefix.length);
+    }
+
+    _showApprovalCard(event) {
+        this._hideApprovalCard();
+        this._setApprovalAttention(true);
+
+        const args = event.arguments && Object.keys(event.arguments).length
+            ? JSON.stringify(event.arguments, null, 2)
+            : null;
+        const card = document.createElement('div');
+        card.className = 'approval-card';
+        card.tabIndex = -1;
+        card.setAttribute('role', 'alertdialog');
+        card.setAttribute('aria-labelledby', 'approval-title');
+        card.setAttribute('aria-describedby', 'approval-tool');
+        card.innerHTML = `
+            <div class="approval-header">
+                <span class="approval-icon" aria-hidden="true">⚠</span>
+                <span class="approval-title" id="approval-title">Allow Jarvis to run this tool?</span>
+                <span class="approval-countdown" aria-live="off"></span>
+            </div>
+            <div class="approval-tool" id="approval-tool">
+                <span class="approval-server">${this._esc(event.server || 'unknown')}</span>
+                <code class="approval-tool-name">${this._esc(event.tool || '')}</code>
+            </div>
+            ${args
+                ? `<pre class="approval-args">${this._esc(args)}</pre>`
+                : '<div class="approval-no-args">No arguments</div>'}
+            <div class="approval-error" role="alert" hidden></div>
+            <div class="approval-actions">
+                <span class="approval-hint">Jarvis is paused until you answer · Esc denies</span>
+                <button type="button" class="approval-btn approval-deny">Deny</button>
+                <button type="button" class="approval-btn approval-approve">Approve</button>
+            </div>
+        `;
+
+        const approveBtn = card.querySelector('.approval-approve');
+        const denyBtn = card.querySelector('.approval-deny');
+        approveBtn.addEventListener('click', () => this._answerApproval(event.id, true));
+        denyBtn.addEventListener('click', () => this._answerApproval(event.id, false));
+        card.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                this._answerApproval(event.id, false);
+            }
+        });
+
+        const composer = this.composerContainer.querySelector('.composer') || this.composerContainer;
+        composer.insertBefore(card, composer.firstChild);
+
+        this.approval = { id: event.id, node: card, timer: null, busy: false };
+        this._startApprovalCountdown(card, Number(event.timeout_seconds));
+        // Focus the card, not Approve: a stray Enter must not run a tool.
+        card.focus({ preventScroll: true });
+    }
+
+    _startApprovalCountdown(card, seconds) {
+        const el = card.querySelector('.approval-countdown');
+        if (!el || !Number.isFinite(seconds) || seconds <= 0) return;
+        const deadline = Date.now() + seconds * 1000;
+        const tick = () => {
+            const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+            el.textContent = `Auto-denies in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+        };
+        tick();
+        this.approval.timer = setInterval(tick, 1000);
+    }
+
+    _hideApprovalCard() {
+        this._setApprovalAttention(false);
+        if (!this.approval) return;
+        clearInterval(this.approval.timer);
+        this.approval.node.remove();
+        this.approval = null;
+    }
+
+    async _answerApproval(id, approved) {
+        const approval = this.approval;
+        if (!approval || approval.id !== id || approval.busy) return;
+        approval.busy = true;
+
+        const card = approval.node;
+        const buttons = card.querySelectorAll('.approval-btn');
+        const errorEl = card.querySelector('.approval-error');
+        buttons.forEach((b) => { b.disabled = true; });
+        errorEl.hidden = true;
+        card.querySelector(approved ? '.approval-approve' : '.approval-deny').textContent =
+            approved ? 'Approving…' : 'Denying…';
+
+        try {
+            const response = await fetch('/api/chat/approval', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id, approved }),
+            });
+            if (response.ok || response.status === 409) {
+                // The card goes when the stream reports the outcome (tool_approval_resolved).
+                // 409 means it was already settled (timed out or stopped); that event is on its way.
+                return;
+            }
+            const body = await response.json().catch(() => ({}));
+            throw new Error(body.error || `Server returned ${response.status}`);
+        } catch (error) {
+            if (this.approval !== approval) return;
+            approval.busy = false;
+            buttons.forEach((b) => { b.disabled = false; });
+            card.querySelector('.approval-approve').textContent = 'Approve';
+            card.querySelector('.approval-deny').textContent = 'Deny';
+            errorEl.textContent = `Could not send your answer: ${error.message}`;
+            errorEl.hidden = false;
         }
     }
 
@@ -429,10 +662,11 @@ class ChatInterface {
         }
 
         // Update icon & status
-        const icons = { running: '●', completed: '✓', failed: '⚠', skipped: '○', pending: '●' };
+        const icons = { running: '●', completed: '✓', failed: '⚠', skipped: '○', pending: '●', awaiting: '?', denied: '✕' };
+        const statusText = { awaiting: 'awaiting approval' };
         stageEntry.iconEl.textContent = icons[status] || '●';
         stageEntry.iconEl.className = `stage-icon ${status}`;
-        stageEntry.statusEl.textContent = status;
+        stageEntry.statusEl.textContent = statusText[status] || status;
 
         // Merge new data into stored data
         Object.assign(stageEntry.data, event);
@@ -551,6 +785,10 @@ class ChatInterface {
         else if (stage.startsWith('mcp__')) {
             if (d._tool_name) {
                 stageEntry.labelEl.textContent = `MCP: ${d._tool_name}`;
+            }
+            const approvalLabel = { auto: 'Auto mode', approved: 'Approved by you' }[d._approval];
+            if (approvalLabel) {
+                html += `<div class="detail-row"><span class="detail-key">Approval</span><span class="detail-val">${approvalLabel}</span></div>`;
             }
             if (d._args && Object.keys(d._args).length > 0) {
                 html += `<div class="detail-section-title">Arguments</div>`;

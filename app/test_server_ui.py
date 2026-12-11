@@ -65,3 +65,96 @@ def test_badly_typed_chat_body_is_an_error_not_a_crash(client, monkeypatch):
     monkeypatch.setattr(server, "startup_error", None)
     response = client.post("/api/chat/stream", json={"message": 5, "planning_mode": 7})
     assert response.status_code == 200
+
+
+class FakeApprovals:
+    def __init__(self, waiting):
+        self.waiting = set(waiting)
+        self.answers = []
+
+    def resolve_tool_approval(self, approval_id, approved):
+        if approval_id not in self.waiting:
+            return False
+        self.waiting.discard(approval_id)
+        self.answers.append((approval_id, approved))
+        return True
+
+
+def test_approval_endpoint_answers_a_waiting_tool_call(client, monkeypatch):
+    fake = FakeApprovals({"exec-1"})
+    monkeypatch.setattr(server, "agent", fake)
+    response = client.post("/api/chat/approval", json={"id": "exec-1", "approved": False})
+    assert response.status_code == 200
+    assert fake.answers == [("exec-1", False)]
+    # A second click on the same card finds nothing waiting.
+    assert client.post("/api/chat/approval", json={"id": "exec-1", "approved": True}).status_code == 409
+
+
+@pytest.mark.parametrize("body", [
+    {"id": "exec-1", "approved": "yes"},
+    {"id": "", "approved": True},
+    {"approved": True},
+    ["exec-1", True],
+])
+def test_approval_endpoint_rejects_malformed_answers(client, monkeypatch, body):
+    fake = FakeApprovals({"exec-1"})
+    monkeypatch.setattr(server, "agent", fake)
+    assert client.post("/api/chat/approval", json=body).status_code == 400
+    assert fake.answers == []
+
+
+def test_other_websites_cannot_approve_tool_calls(client, monkeypatch):
+    fake = FakeApprovals({"exec-1"})
+    monkeypatch.setattr(server, "agent", fake)
+    response = client.post(
+        "/api/chat/approval",
+        json={"id": "exec-1", "approved": True},
+        headers={"origin": "https://evil.example"},
+    )
+    assert response.status_code == 403
+    assert fake.answers == []
+
+
+def test_approval_events_reach_the_ui():
+    assert server._should_emit_event_to_ui({"type": "tool_approval_required", "agent": "worker", "server": "whatsapp"})
+    assert server._should_emit_event_to_ui({"type": "tool_approval_resolved", "agent": "worker", "server": "whatsapp"})
+
+
+class FakeModeAgent:
+    tool_approval_mode = "manual"
+
+    def set_tool_approval_mode(self, mode):
+        if mode not in ("manual", "auto"):
+            raise ValueError("Tool approval mode must be one of: manual, auto")
+        self.tool_approval_mode = mode
+        return mode
+
+
+def test_tool_approval_mode_can_be_read_and_switched(client, monkeypatch):
+    fake = FakeModeAgent()
+    monkeypatch.setattr(server, "agent", fake)
+    assert client.get("/api/settings/tool-approval").json()["mode"] == "manual"
+    assert client.post("/api/settings/tool-approval", json={"mode": "auto"}).json()["mode"] == "auto"
+    assert fake.tool_approval_mode == "auto"
+
+
+@pytest.mark.parametrize("body", [{"mode": "yolo"}, {"mode": 1}, {}, ["auto"]])
+def test_bad_tool_approval_modes_are_refused(client, monkeypatch, body):
+    fake = FakeModeAgent()
+    monkeypatch.setattr(server, "agent", fake)
+    assert client.post("/api/settings/tool-approval", json=body).status_code == 400
+    assert fake.tool_approval_mode == "manual"
+
+
+def test_other_websites_cannot_switch_on_auto_mode(client, monkeypatch):
+    fake = FakeModeAgent()
+    monkeypatch.setattr(server, "agent", fake)
+    response = client.post("/api/settings/tool-approval", json={"mode": "auto"},
+                           headers={"origin": "https://evil.example"})
+    assert response.status_code == 403
+    assert fake.tool_approval_mode == "manual"
+
+
+def test_web_server_starts_in_manual_mode_by_default():
+    from config import settings
+    assert settings.TOOL_APPROVAL_MODE == "manual"

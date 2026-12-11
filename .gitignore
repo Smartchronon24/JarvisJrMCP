@@ -24,6 +24,7 @@ whatsapp-mcp/whatsapp-bridge/store/
 
 # Temporary experiments and generated test artifacts
 /scratch/
+/OTHER/
 
 # OS/editor files
 .DS_Store

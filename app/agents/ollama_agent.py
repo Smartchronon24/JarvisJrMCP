@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import time
+import uuid
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Optional
@@ -37,7 +38,13 @@ from app.state import ConversationMessage, PersistentStateStore, SharedSession
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-from config.settings import LLM_STREAM, MCP_SERVERS, SYSTEM_PROMPT
+from config.settings import (
+    LLM_STREAM,
+    MCP_SERVERS,
+    SYSTEM_PROMPT,
+    TOOL_APPROVAL_MODES,
+    TOOL_APPROVAL_TIMEOUT_SECONDS,
+)
 
 # ---------------------------------------------------------------------------
 # Tool name collision prevention:
@@ -75,8 +82,27 @@ async def _stream_chunks(response):
         yield chunk
 
 
+_DENIED_TOOL_RESULT = {
+    "denied": (
+        "[Denied] The user declined this tool call, so it did not run. Do not retry it. "
+        "Tell the user it was not done, or ask how they want to proceed."
+    ),
+    "timed_out": (
+        "[Denied] The user did not approve this tool call in time, so it did not run. "
+        "Do not retry it. Tell the user it was not done."
+    ),
+    "cancelled": "[Cancelled] The user stopped the request before this tool call ran.",
+}
+
+
+def _new_exec_id() -> str:
+    # Approvals are matched by this id, so it must never repeat. id(tc) could:
+    # a late click on an old card would then approve a different call.
+    return f"exec-{uuid.uuid4().hex}"
+
+
 class JarvisAgent:
-    def __init__(self):
+    def __init__(self, tool_approval_mode: str = "auto"):
         model_config = get_model_config("default")
         self.model = model_config.model
         self.provider = get_provider(model_config.provider)
@@ -109,6 +135,13 @@ class JarvisAgent:
         self._mcp_policy_path = Path(os.environ.get("JARVIS_MCP_POLICY", "data/mcp_policy.json"))
         self._exit_stack = AsyncExitStack()
         self._cancel_requested = False  # set True to stop current generation
+
+        # "auto" by default: only the web server has a UI to answer with. The
+        # terminal chat and the tests run tools directly.
+        self.tool_approval_mode = "auto"
+        self.set_tool_approval_mode(tool_approval_mode)
+        self.tool_approval_timeout = TOOL_APPROVAL_TIMEOUT_SECONDS
+        self._pending_approvals: dict[str, asyncio.Future] = {}
 
         # A8: Create execution gateway with optional bookkeeping callback
         self.execution_gateway = ToolExecutionGateway(
@@ -154,9 +187,93 @@ class JarvisAgent:
     def request_cancel(self):
         """Signal the current streaming generation to stop after the next token."""
         self._cancel_requested = True
+        # A tool waiting for approval must not run after Stop, and must not keep waiting.
+        for future in self._pending_approvals.values():
+            if not future.done():
+                future.set_result("cancelled")
 
     def clear_cancel(self):
         self._cancel_requested = False
+
+    # ------------------------------------------------------------------
+    # Tool call approval
+    # ------------------------------------------------------------------
+
+    def pending_tool_approvals(self) -> list[str]:
+        return [key for key, future in self._pending_approvals.items() if not future.done()]
+
+    def resolve_tool_approval(self, approval_id: str, approved: bool) -> bool:
+        """Answer a waiting approval. False if nothing is waiting under that id."""
+        future = self._pending_approvals.get(approval_id)
+        if future is None or future.done():
+            return False
+        future.set_result("approved" if approved else "denied")
+        return True
+
+    def set_tool_approval_mode(self, mode: str) -> str:
+        """Switch between "manual" (ask first) and "auto". Takes effect at the next tool call."""
+        mode = str(mode).strip().lower()
+        if mode not in TOOL_APPROVAL_MODES:
+            raise ValueError(f"Tool approval mode must be one of: {', '.join(TOOL_APPROVAL_MODES)}")
+        self.tool_approval_mode = mode
+        return mode
+
+    async def _approve_tool_call(self, exec_id: str, agent_name: str, server_name: str,
+                                 tool_name: str, arguments: dict, outcome: dict):
+        """Ask the user before a tool runs. Yields the events; sets outcome["approved"]
+        and outcome["decision"].
+
+        The mode is read here, at each call, so switching to Auto mid-request lets
+        the remaining calls run. A card already on screen still needs an answer.
+
+        Waiting costs no model credits: the model's reply has been fully received
+        before this point, and the next model call is made only after the answer.
+
+        A denied, timed-out or cancelled call is recorded in the conversation so the
+        model knows the tool did not run and does not claim it did.
+        """
+        if self.tool_approval_mode == "auto":
+            outcome["approved"], outcome["decision"] = True, "auto"
+            return
+
+        if self._cancel_requested:
+            decision = "cancelled"
+        else:
+            # Registered before the event goes out, so even an instant click finds it.
+            future = asyncio.get_running_loop().create_future()
+            self._pending_approvals[exec_id] = future
+            try:
+                yield {
+                    "type": "tool_approval_required",
+                    "agent": agent_name,
+                    "id": exec_id,
+                    "server": server_name,
+                    "tool": tool_name,
+                    "arguments": arguments,
+                    "timeout_seconds": self.tool_approval_timeout,
+                }
+                print(f"[APPROVAL] Waiting for the user: {server_name}__{tool_name}")
+                try:
+                    decision = await asyncio.wait_for(future, self.tool_approval_timeout)
+                except asyncio.TimeoutError:
+                    decision = "timed_out"
+            finally:
+                self._pending_approvals.pop(exec_id, None)
+
+        approved = decision == "approved"
+        outcome["approved"], outcome["decision"] = approved, decision
+        print(f"[APPROVAL] {server_name}__{tool_name}: {decision}")
+        yield {
+            "type": "tool_approval_resolved",
+            "agent": agent_name,
+            "id": exec_id,
+            "server": server_name,
+            "tool": tool_name,
+            "approved": approved,
+            "decision": decision,
+        }
+        if not approved:
+            self._append_message({"role": "tool", "content": _DENIED_TOOL_RESULT[decision]})
 
     # ------------------------------------------------------------------
     # MCP enable/disable policy
@@ -652,13 +769,23 @@ class JarvisAgent:
                 self._append_message(assistant_entry)
 
                 for tc in tool_calls:
+                    if self._cancel_requested:
+                        break  # Stop pressed: don't run the tools still waiting.
                     scoped_name = tc.function.name
                     arguments = tc.function.arguments or {}
                     parts = scoped_name.split("__", 1)
                     server_name = parts[0] if len(parts) == 2 else scoped_name
                     real_tool_name = parts[1] if len(parts) == 2 else scoped_name
 
-                    exec_id = f"exec-{id(tc)}"
+                    exec_id = _new_exec_id()
+                    approval: dict = {}
+                    async for event in self._approve_tool_call(
+                        exec_id, "jarvis", server_name, real_tool_name, arguments, approval
+                    ):
+                        yield event
+                    if not approval["approved"]:
+                        continue
+
                     yield {
                         "type": "tool_call_start",
                         "agent": "jarvis",
@@ -666,6 +793,7 @@ class JarvisAgent:
                         "server": server_name,
                         "tool": real_tool_name,
                         "arguments": arguments,
+                        "approval": approval["decision"],
                     }
 
                     print(f"\n[JARVIS] Fallback Tool call:")
@@ -732,7 +860,9 @@ class JarvisAgent:
           request_start
           assistant_start
           assistant_delta   { content: str }
-          tool_call_start   { id, server, tool, arguments }
+          tool_approval_required { id, server, tool, arguments, timeout_seconds }
+          tool_approval_resolved { id, server, tool, approved, decision }
+          tool_call_start   { id, server, tool, arguments, approval: auto|approved }
           tool_call_result  { id, server, tool, result }
           tool_call_error   { id, server, tool, error }
           assistant_complete
@@ -1115,7 +1245,7 @@ class JarvisAgent:
                     server_name = parts[0] if len(parts) == 2 else scoped_name
                     real_tool_name = parts[1] if len(parts) == 2 else scoped_name
 
-                    exec_id = f"exec-{id(tc)}"
+                    exec_id = _new_exec_id()
 
                     # -----------------------------------------------------------
                     # Hard 1: Strict tool isolation — block any tool not in the
@@ -1139,6 +1269,15 @@ class JarvisAgent:
                         }
                         continue
 
+                    # Only allowed tools get this far: a blocked call never reaches the user.
+                    approval: dict = {}
+                    async for event in self._approve_tool_call(
+                        exec_id, "worker", server_name, real_tool_name, arguments, approval
+                    ):
+                        yield event
+                    if not approval["approved"]:
+                        continue
+
                     yield {
                         "type": "tool_call_start",
                         "agent": "worker",
@@ -1146,6 +1285,7 @@ class JarvisAgent:
                         "server": server_name,
                         "tool": real_tool_name,
                         "arguments": arguments,
+                        "approval": approval["decision"],
                     }
 
                     print(f"\n[WORKER] Tool call:")

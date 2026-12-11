@@ -29,6 +29,21 @@ LLM_PROVIDER = os.environ.get("JARVIS_LLM_PROVIDER", "openai")
 LLM_MODEL = os.environ.get("JARVIS_LLM_MODEL", "gpt-6-luna")
 LLM_STREAM = True  # Set False to wait for the full response before printing
 
+# ---------------------------------------------------------------------------
+# Tool call approval (web UI)
+# ---------------------------------------------------------------------------
+# "manual": the web UI asks before every MCP tool call the agent makes.
+# "auto":   tool calls run without asking.
+# This is only the mode Jarvis starts in. The header switch changes it while
+# Jarvis runs, and a restart goes back to this value, so Auto is never left on
+# by accident. A request left unanswered for TOOL_APPROVAL_TIMEOUT_SECONDS
+# counts as denied, so a forgotten tab cannot hold Jarvis.
+TOOL_APPROVAL_MODES = ("manual", "auto")
+TOOL_APPROVAL_MODE = os.environ.get("JARVIS_TOOL_APPROVAL_MODE", "manual").strip().lower()
+if TOOL_APPROVAL_MODE not in TOOL_APPROVAL_MODES:
+    TOOL_APPROVAL_MODE = "manual"
+TOOL_APPROVAL_TIMEOUT_SECONDS = float(os.environ.get("JARVIS_TOOL_APPROVAL_TIMEOUT", "300"))
+
 # Local Ollama, used for tool-search embeddings and by the optional Ollama provider.
 # None connects to localhost:11434.
 OLLAMA_HOST = None

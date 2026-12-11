@@ -42,7 +42,7 @@ class ScriptedProvider:
 
 @pytest.fixture
 def run(monkeypatch):
-    def _run(turns, on_event=None):
+    def _run(turns, on_event=None, approval=False, allowed=TOOL):
         provider = ScriptedProvider(turns)
         for module in (ollama_agent, multi_agent):
             monkeypatch.setattr(module, "get_provider", lambda name, p=provider: p)
@@ -51,13 +51,13 @@ def run(monkeypatch):
             return {"action": "delegate", "task_type": "t", "capabilities": ["messaging"], "worker_instruction": "Send it."}
 
         monkeypatch.setattr(Router, "route", route)
-        meta = SimpleNamespace(name=TOOL)
+        meta = SimpleNamespace(name=allowed)
         monkeypatch.setattr(tool_registry, "search_tools_by_group", lambda *a, **k: [meta])
-        monkeypatch.setattr(selector, "select", lambda *a, **k: [TOOL])
+        monkeypatch.setattr(selector, "select", lambda *a, **k: [allowed])
 
-        agent = JarvisAgent()
+        agent = JarvisAgent(tool_approval_mode="manual" if approval else "auto")
         agent.clear_conversation()
-        agent.tool_map[TOOL] = ("demo", SimpleNamespace(name="send"))
+        agent.tool_map[allowed] = ("demo", SimpleNamespace(name="send"))
         calls = []
 
         async def execute(name, args):
@@ -146,3 +146,178 @@ def test_mcp_switched_off_stays_off_after_a_restart(run, monkeypatch):
 def test_saved_chat_uses_the_current_system_prompt(run):
     _, _, _, agent = run([text("x"), text("y")])
     assert agent.conversation[0]["content"] == ollama_agent.SYSTEM_PROMPT
+
+
+# ---------------------------------------------------------------------------
+# Tool call approval: the web UI asks before every MCP tool runs.
+# ---------------------------------------------------------------------------
+
+def answer(approved):
+    def on_event(event, agent):
+        if event["type"] == "tool_approval_required":
+            assert agent.resolve_tool_approval(event["id"], approved)
+    return on_event
+
+
+def types(events):
+    return [e["type"] for e in events]
+
+
+def test_approved_tool_runs_after_the_user_says_yes(run):
+    events, _, calls, agent = run([call(), text("Done.")], on_event=answer(True), approval=True)
+    assert calls == [TOOL]
+    asked = next(e for e in events if e["type"] == "tool_approval_required")
+    assert (asked["server"], asked["tool"], asked["arguments"]) == ("demo", "send", {"to": "sam"})
+    order = types(events)
+    assert order.index("tool_approval_required") < order.index("tool_approval_resolved") < order.index("tool_call_start")
+    start = next(e for e in events if e["type"] == "tool_call_start")
+    assert start["id"] == asked["id"]
+    assert agent.pending_tool_approvals() == []
+
+
+def test_denied_tool_never_runs_and_the_model_is_told(run):
+    events, provider, calls, _ = run([call(), text("I did not send it.")], on_event=answer(False), approval=True)
+    assert calls == []
+    assert "tool_call_start" not in types(events)
+    resolved = next(e for e in events if e["type"] == "tool_approval_resolved")
+    assert (resolved["approved"], resolved["decision"]) == (False, "denied")
+    assert any("[Denied]" in str(m.get("content")) for m in provider.requests[-1]["messages"])
+    assert events[-1] == {"type": "request_complete", "agent": "jarvis"}
+
+
+def test_stop_while_waiting_for_approval_runs_nothing_more(run):
+    def stop(event, agent):
+        if event["type"] == "tool_approval_required":
+            agent.request_cancel()
+
+    events, provider, calls, agent = run([call(), text("Done.")], on_event=stop, approval=True)
+    assert calls == []
+    assert len(provider.requests) == 1
+    resolved = next(e for e in events if e["type"] == "tool_approval_resolved")
+    assert resolved["decision"] == "cancelled"
+    assert events[-1].get("cancelled") is True
+    assert agent.pending_tool_approvals() == []
+
+
+def test_unanswered_approval_times_out_as_denied(run):
+    def shorten(event, agent):
+        if event["type"] == "request_start":
+            agent.tool_approval_timeout = 0.01
+
+    events, _, calls, _ = run([call(), text("Not sent.")], on_event=shorten, approval=True)
+    assert calls == []
+    resolved = next(e for e in events if e["type"] == "tool_approval_resolved")
+    assert (resolved["approved"], resolved["decision"]) == (False, "timed_out")
+
+
+def test_each_call_gets_its_own_id_so_an_old_click_cannot_approve_a_new_one(run):
+    seen = []
+
+    def approve_and_record(event, agent):
+        if event["type"] == "tool_approval_required":
+            seen.append(event["id"])
+            assert not agent.resolve_tool_approval("exec-stale", True)
+            agent.resolve_tool_approval(event["id"], True)
+
+    _, _, calls, _ = run([call(), call(), text("Done.")], on_event=approve_and_record, approval=True)
+    assert calls == [TOOL, TOOL]
+    assert len(set(seen)) == 2
+
+
+def test_blocked_tool_is_not_offered_for_approval(run):
+    events, _, calls, _ = run([call("other__tool"), text("Done.")], approval=True)
+    assert calls == []
+    assert "tool_approval_required" not in types(events)
+    assert "tool_call_error" in types(events)
+
+
+def test_without_approval_tools_run_without_asking(run):
+    events, _, calls, _ = run([call(), text("Done.")])
+    assert calls == [TOOL]
+    assert not any(t.startswith("tool_approval") for t in types(events))
+
+
+def test_auto_mode_runs_tools_without_asking_and_says_so(run):
+    events, _, calls, _ = run([call(), text("Done.")])
+    assert calls == [TOOL]
+    start = next(e for e in events if e["type"] == "tool_call_start")
+    assert start["approval"] == "auto"
+
+
+def test_switching_to_auto_mid_request_lets_the_remaining_calls_run(run):
+    asked = []
+
+    def approve_then_switch(event, agent):
+        if event["type"] == "tool_approval_required":
+            asked.append(event["id"])
+            agent.set_tool_approval_mode("auto")
+            agent.resolve_tool_approval(event["id"], True)
+
+    events, _, calls, _ = run([call(), call(), text("Done.")], on_event=approve_then_switch, approval=True)
+    assert calls == [TOOL, TOOL]
+    assert len(asked) == 1
+    assert [e["approval"] for e in events if e["type"] == "tool_call_start"] == ["approved", "auto"]
+
+
+def test_switching_to_manual_mid_request_asks_for_the_next_call(run):
+    def switch(event, agent):
+        if event["type"] == "tool_call_result":
+            agent.set_tool_approval_mode("manual")
+        elif event["type"] == "tool_approval_required":
+            agent.resolve_tool_approval(event["id"], False)
+
+    events, _, calls, _ = run([call(), call(), text("Done.")], on_event=switch)
+    assert calls == [TOOL]
+    assert types(events).count("tool_approval_required") == 1
+
+
+def test_unknown_mode_is_refused(run):
+    _, _, _, agent = run([text("x"), text("y")])
+    with pytest.raises(ValueError):
+        agent.set_tool_approval_mode("yolo")
+    assert agent.tool_approval_mode == "auto"
+
+
+def test_no_model_call_is_made_while_waiting_for_approval(run):
+    """Standby: the model is idle, and billing nothing, until the user answers."""
+    seen = {}
+
+    def watch(event, agent):
+        if event["type"] == "request_start":
+            agent.tool_approval_timeout = 0.3
+        elif event["type"] == "tool_approval_required":
+            seen["before"] = len(agent.provider.requests)
+        elif event["type"] == "tool_approval_resolved":
+            seen["after"] = len(agent.provider.requests)
+
+    run([call(), text("Not sent.")], on_event=watch, approval=True)
+    assert seen["before"] == seen["after"] == 1
+
+
+def test_fallback_path_asks_too(monkeypatch):
+    """When the Router fails, the single-agent path runs tools: it must ask as well."""
+    provider = ScriptedProvider([call(), text("I did not send it.")])
+    monkeypatch.setattr(ollama_agent, "get_provider", lambda name: provider)
+    monkeypatch.setattr(ollama_agent.JarvisAgent, "get_active_tools", lambda self: [{"function": {"name": TOOL}}])
+    agent = JarvisAgent(tool_approval_mode="manual")
+    agent.clear_conversation()
+    calls = []
+
+    async def execute(name, args):
+        calls.append(name)
+        return "sent"
+
+    agent.execute_tool = execute
+
+    async def collect():
+        events = []
+        async for event in agent._fallback_stream():
+            events.append(event)
+            if event["type"] == "tool_approval_required":
+                agent.resolve_tool_approval(event["id"], False)
+        return events
+
+    events = asyncio.run(collect())
+    assert calls == []
+    assert "tool_approval_required" in types(events)
+    assert "tool_call_start" not in types(events)

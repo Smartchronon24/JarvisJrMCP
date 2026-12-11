@@ -19,6 +19,7 @@ from app.tools.transport import GatewayTransport
 
 # Import our JarvisAgent and validation
 from app.agents.ollama_agent import JarvisAgent, validate_provider
+from config.settings import TOOL_APPROVAL_MODE
 
 agent = None
 startup_error = None
@@ -72,7 +73,7 @@ async def startup():
 
     print("Connecting to MCP servers...")
     try:
-        agent = JarvisAgent()
+        agent = JarvisAgent(tool_approval_mode=TOOL_APPROVAL_MODE)
         connected, failed = await agent.connect_servers()
         print(f"Connected servers: {connected}")
         if failed:
@@ -294,6 +295,7 @@ async def stream_chat(request):
 
     Returns an SSE stream of structured events:
       request_start, assistant_start, assistant_delta, assistant_complete,
+      tool_approval_required, tool_approval_resolved,
       tool_call_start, tool_call_result, tool_call_error,
       request_complete, request_error
     """
@@ -348,6 +350,66 @@ async def cancel_chat(request):
         agent.request_cancel()
         return JSONResponse({"cancelled": True})
     return JSONResponse({"cancelled": False})
+
+
+async def answer_tool_approval(request):
+    """
+    POST /api/chat/approval  { "id": "exec-...", "approved": true }
+
+    Answers the approval card for one waiting tool call. LocalOnlyMiddleware
+    already refuses other websites, so only a page served here can approve.
+    """
+    if not agent:
+        return JSONResponse({"error": "Agent not initialized"}, status_code=503)
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    if not isinstance(data, dict):
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+
+    approval_id = data.get("id")
+    approved = data.get("approved")
+    if not isinstance(approval_id, str) or not approval_id:
+        return JSONResponse({"error": "id must be a non-empty string"}, status_code=400)
+    if not isinstance(approved, bool):
+        return JSONResponse({"error": "approved must be a boolean"}, status_code=400)
+
+    if not agent.resolve_tool_approval(approval_id, approved):
+        # Already answered, timed out, stopped, or never asked.
+        return JSONResponse({"error": "This tool call is no longer waiting for approval."}, status_code=409)
+    return JSONResponse({"id": approval_id, "approved": approved})
+
+
+async def get_tool_approval_mode(request):
+    """GET /api/settings/tool-approval -> { "mode": "manual" | "auto" }"""
+    if not agent:
+        return JSONResponse({"mode": TOOL_APPROVAL_MODE, "available": False})
+    return JSONResponse({"mode": agent.tool_approval_mode, "available": True})
+
+
+async def set_tool_approval_mode(request):
+    """
+    POST /api/settings/tool-approval  { "mode": "auto" }
+
+    Applies from the next tool call, including later calls in a request that is
+    already running. Not saved: a restart returns to TOOL_APPROVAL_MODE.
+    """
+    if not agent:
+        return JSONResponse({"error": "Agent not initialized"}, status_code=503)
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    mode = data.get("mode") if isinstance(data, dict) else None
+    if not isinstance(mode, str):
+        return JSONResponse({"error": "mode must be a string"}, status_code=400)
+    try:
+        mode = agent.set_tool_approval_mode(mode)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    print(f"[Policy] Tool approval mode set to '{mode}'")
+    return JSONResponse({"mode": mode, "available": True})
 
 
 # ---------------------------------------------------------------------------
@@ -600,6 +662,9 @@ routes = [
     Route("/api/chat", endpoint=post_chat, methods=["POST"]),
     Route("/api/chat/stream", endpoint=stream_chat, methods=["POST"]),
     Route("/api/chat/cancel", endpoint=cancel_chat, methods=["POST"]),
+    Route("/api/chat/approval", endpoint=answer_tool_approval, methods=["POST"]),
+    Route("/api/settings/tool-approval", endpoint=get_tool_approval_mode, methods=["GET"]),
+    Route("/api/settings/tool-approval", endpoint=set_tool_approval_mode, methods=["POST"]),
     Route("/api/jarvis/gateway/session", endpoint=create_gateway_session, methods=["POST"]),
     Route("/api/jarvis/gateway", endpoint=gateway_request, methods=["POST"]),
     Route("/api/settings/mcp", endpoint=get_mcp_settings, methods=["GET"]),

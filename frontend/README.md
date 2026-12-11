@@ -58,6 +58,23 @@ Emitted for every incremental text token.
 { "type": "assistant_delta", "agent": "jarvis", "content": "Hello" }
 ```
 
+#### 3a. `tool_approval_required`
+Emitted before every MCP tool call in **Manual** mode. The agent pauses until the user answers. The UI shows an approval card above the composer with **Deny** and **Approve**. Esc also denies. On another page, the Home nav item shows an *Approve* badge and the tab title starts with *(Approval needed)*.
+
+While it waits, no model call is in progress: the model's reply has already been received, and the next call is made only after the answer, so waiting uses no credits.
+```json
+{ "type": "tool_approval_required", "agent": "worker", "id": "exec-3f2a…", "server": "whatsapp", "tool": "send_message", "arguments": { "recipient": "Sam", "message": "Running late" }, "timeout_seconds": 300 }
+```
+The browser answers with `POST /api/chat/approval` `{ "id": "exec-3f2a…", "approved": true }`. The endpoint returns `409` if that call is no longer waiting. Pressing **Stop** or leaving it unanswered for `timeout_seconds` counts as not approved. `JARVIS_TOOL_APPROVAL_TIMEOUT` changes the timeout.
+
+**Manual / Auto mode.** The *Tool calls* switch in the chat header sets the mode. In **Auto** mode, tool calls run without asking, and `tool_call_start` carries `"approval": "auto"` (otherwise `"approved"`). The switch calls `GET`/`POST /api/settings/tool-approval` `{ "mode": "manual" | "auto" }`. A change applies from the next tool call, even within a request that is running. A card already on screen still needs an answer. The mode is not saved: the server starts in `JARVIS_TOOL_APPROVAL_MODE` (default `manual`) after every restart. Auto mode is separate from the *Planning* setting.
+
+#### 3b. `tool_approval_resolved`
+Emitted once the call is settled. `decision` is `approved`, `denied`, `timed_out` or `cancelled`. If the call was approved, `tool_call_start` follows with the same `id`. Otherwise the tool does not run, and the model is told it was refused.
+```json
+{ "type": "tool_approval_resolved", "agent": "worker", "id": "exec-3f2a…", "server": "whatsapp", "tool": "send_message", "approved": false, "decision": "denied" }
+```
+
 #### 4. `tool_call_start`
 Emitted before executing an MCP tool. Used to display a *Running* status.
 ```json
