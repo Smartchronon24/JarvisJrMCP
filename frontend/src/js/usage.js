@@ -8,10 +8,23 @@ class UsageScreen {
         this.status = document.getElementById('usage-status');
         this.refreshButton = document.getElementById('usage-refresh-btn');
         this.detail = document.getElementById('usage-detail');
+        this.toolFilters = document.getElementById('tool-call-filters');
+        this.toolList = document.getElementById('tool-call-list');
+        this.toolFilter = '';
         this.providers = [];
         this.hasLoaded = false;
 
         this.refreshButton.addEventListener('click', () => this.load(true));
+        this.toolFilters.addEventListener('click', (event) => {
+            const button = event.target.closest('[data-outcome]');
+            if (!button) return;
+            this.toolFilter = button.dataset.outcome;
+            this.loadToolCalls();
+        });
+        // Calls made since the last visit should be there without pressing Refresh.
+        appState.on('page_changed', (page) => {
+            if (page === 'usage' && this.hasLoaded) this.load();
+        });
         this.providerGrid.addEventListener('click', (event) => {
             const card = event.target.closest('[data-provider]');
             if (card) this.showProviderDetail(card.dataset.provider);
@@ -42,7 +55,7 @@ class UsageScreen {
             this.renderLlm(Array.isArray(llmResult.value) ? llmResult.value : []);
         }
 
-        await this.loadRecentActivity();
+        await Promise.all([this.loadRecentActivity(), this.loadToolCalls()]);
         this.hasLoaded = true;
         this.refreshButton.disabled = false;
         this.status.textContent = providerError || llmError
@@ -73,6 +86,96 @@ class UsageScreen {
         this.recentList.innerHTML = activity.length
             ? activity.map((item) => this.activityRow(item)).join('')
             : '<div class="usage-empty">No recorded activity yet.</div>';
+    }
+
+    // ---------------------------------------------------------------------
+    // Tool calls: everything the model asked to run, and what became of it
+    // ---------------------------------------------------------------------
+
+    async loadToolCalls() {
+        const query = this.toolFilter ? `?outcome=${encodeURIComponent(this.toolFilter)}&limit=50` : '?limit=50';
+        const [summary, calls] = await Promise.all([
+            this.fetchJson('/api/usage/tools/summary').catch(() => null),
+            this.fetchJson(`/api/usage/tools${query}`).catch(() => null),
+        ]);
+        this.renderToolFilters(summary?.totals);
+        if (!Array.isArray(calls)) {
+            this.toolList.innerHTML = this.errorState('Tool calls are unavailable.');
+            return;
+        }
+        this.toolList.innerHTML = calls.length
+            ? calls.map((call) => this.toolCallRow(call)).join('')
+            : `<div class="usage-empty">${this.toolFilter ? `No ${this.toolFilter} tool calls.` : 'No tool calls recorded yet.'}</div>`;
+    }
+
+    renderToolFilters(totals = {}) {
+        const all = Object.values(totals || {}).reduce((sum, n) => sum + (Number(n) || 0), 0);
+        const options = [['', 'All', all], ...['succeeded', 'rejected', 'failed', 'blocked']
+            .map((outcome) => [outcome, this.outcomeLabel(outcome), Number(totals?.[outcome]) || 0])];
+        this.toolFilters.innerHTML = options.map(([value, label, count]) => `
+            <button type="button" class="tool-call-filter ${value}" data-outcome="${value}"
+                aria-pressed="${this.toolFilter === value}">${label} <span>${this.formatNumber(count)}</span></button>
+        `).join('');
+    }
+
+    toolCallRow(call) {
+        const outcome = this.escape(call.outcome);
+        const approval = {
+            auto: 'Auto mode', approved: 'Approved by you', denied: 'Denied by you',
+            timed_out: 'Not answered in time', cancelled: 'Stopped before it ran',
+        }[call.approval] || (call.outcome === 'blocked' ? 'Never offered' : '');
+        const problem = {
+            not_allowed: 'Asked for a tool it was not given', invalid_arguments: 'Bad arguments',
+            crashed: 'Tool crashed', interrupted: 'Interrupted mid-run', tool_error: 'Tool reported an error',
+            mcp_execution_error: 'MCP call failed', unknown_tool: 'Unknown tool', unavailable: 'Server unavailable',
+            disabled: 'Tool switched off', server_not_connected: 'Server not connected', authorization_denied: 'Not authorized',
+        }[call.error_type] || call.error_type || '';
+        const facts = [
+            approval && ['Approval', approval],
+            problem && ['Problem', problem],
+            call.wait_ms != null && ['Waited for you', this.formatDuration(call.wait_ms)],
+            call.duration_ms != null && ['Ran for', this.formatDuration(call.duration_ms)],
+            call.result_chars != null && ['Result size', `${this.formatNumber(call.result_chars)} characters`],
+        ].filter(Boolean);
+        return `
+            <details class="tool-call-row">
+                <summary>
+                    <span class="tool-call-time">${this.formatDateTime(call.timestamp)}</span>
+                    <span class="tool-call-name"><span class="tool-call-server">${this.escape(call.server || '?')}</span><code>${this.escape(call.tool)}</code></span>
+                    <span class="tool-call-approval">${this.escape(approval)}</span>
+                    <span class="tool-call-outcome ${outcome}">${this.escape(this.outcomeLabel(call.outcome))}</span>
+                </summary>
+                <div class="tool-call-body">
+                    <dl>${facts.map(([key, value]) => `<div><dt>${key}</dt><dd>${this.escape(value)}</dd></div>`).join('')}</dl>
+                    <h4>Arguments</h4>
+                    <pre>${this.escape(this.prettyJson(call.arguments) || 'None')}</pre>
+                    ${call.detail ? `<h4>${call.outcome === 'succeeded' ? 'Result' : 'What happened'}</h4><pre>${this.escape(call.detail)}</pre>` : ''}
+                </div>
+            </details>
+        `;
+    }
+
+    outcomeLabel(outcome) {
+        return { succeeded: 'Succeeded', rejected: 'Rejected', failed: 'Failed', blocked: 'Blocked' }[outcome] || outcome;
+    }
+
+    prettyJson(text) {
+        if (!text) return '';
+        try { return JSON.stringify(JSON.parse(text), null, 2); } catch (e) { return text; }
+    }
+
+    formatDuration(ms) {
+        const value = Number(ms) || 0;
+        return value < 1000 ? `${value} ms` : `${(value / 1000).toFixed(value < 10000 ? 1 : 0)} s`;
+    }
+
+    formatDateTime(value) {
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) return 'Unknown time';
+        const sameDay = date.toDateString() === new Date().toDateString();
+        return sameDay
+            ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            : date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     }
 
     async showProviderDetail(providerName) {

@@ -23,35 +23,34 @@ class ToolsScreen {
 
     createToolCard(server) {
         const enabled = appState.isMcpEnabled(server.id);
-        const escape = (text) => String(text).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
-        const toolList = server.tools.map((t) => `<li>${escape(t)}</li>`).join('');
-        const label = !server.connected ? 'Not connected' : enabled ? 'Connected' : 'Turned off';
-        const healthy = server.connected && enabled;
+        const escape = (text) => String(text ?? '').replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+        const tools = server.tools || [];
+        const toolList = tools.length
+            ? tools.map((t) => `<li>${escape(t)}</li>`).join('')
+            : '<li class="tool-chip-empty">No tools reported.</li>';
+        const state = !server.connected ? 'disconnected' : enabled ? '' : 'off';
+        const label = !server.connected ? (server.error ? 'Failed to start' : 'Not connected') : enabled ? 'Connected' : 'Turned off';
+        const note = server.error || server.warning;
 
         return `
-            <div class="tool-overview-card">
+            <div class="tool-overview-card${server.connected ? '' : ' offline'}">
                 <div class="tool-overview-header">
+                    <span class="tool-overview-icon">${serverIcon(server.id)}</span>
                     <div class="tool-overview-info">
-                        <h3>${server.icon} ${server.name}</h3>
-                        <p>${server.description}</p>
+                        <h3>${escape(server.name)}</h3>
+                        <p>${escape(server.description)}</p>
                     </div>
-                    <div class="tool-status-badge ${!healthy ? 'disconnected' : ''}" title="${escape(server.error || '')}">
-                        <span class="status-dot ${healthy ? 'completed' : 'failed'}"></span>
-                        <span>${label}</span>
-                    </div>
+                    <span class="tool-status-badge ${state}">
+                        <span class="status-dot"></span>${label}
+                    </span>
                 </div>
-                <div class="tool-count">
-                    <span>${server.tools.length} tools available</span>
-                </div>
-                <details class="tool-details" style="cursor: pointer; margin-top: var(--spacing-md);">
-                    <summary style="color: var(--accent); font-size: var(--text-sm); font-weight: var(--weight-medium); cursor: pointer;">
-                        View tools
+                ${note ? `<p class="tool-error-note">${escape(note)}</p>` : ''}
+                <details class="tool-details">
+                    <summary>
+                        ${tools.length} tool${tools.length === 1 ? '' : 's'}
+                        <span class="tool-details-caret">${icon('chevron')}</span>
                     </summary>
-                    <div style="margin-top: var(--spacing-md); padding-top: var(--spacing-md); border-top: 1px solid var(--border);">
-                        <ul style="list-style: none; display: flex; flex-direction: column; gap: var(--spacing-sm);">
-                            ${toolList}
-                        </ul>
-                    </div>
+                    <ul class="tool-chip-list">${toolList}</ul>
                 </details>
             </div>
         `;

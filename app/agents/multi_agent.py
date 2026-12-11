@@ -95,7 +95,7 @@ ROUTER_FAILED = {"_router_failed": True}
 # Hard 3: Decision Validator
 # ---------------------------------------------------------------------------
 
-def validate_decision(decision: dict) -> dict:
+def validate_decision(decision: dict, unavailable: dict[str, str] | None = None) -> dict:
     """
     Sanitise and validate a Router decision before the Orchestrator uses it.
 
@@ -105,7 +105,9 @@ def validate_decision(decision: dict) -> dict:
     3. Strip unknown capability names (not in CAPABILITY_REGISTRY).
     4. Strip unknown MCP names in capability lists — not needed here because
        we only use capability names; MCPs come from CAPABILITY_REGISTRY.
-    5. Log any corrections made for observability.
+    5. Strip capabilities listed in ``unavailable`` (switched off in Settings or
+       not connected) and record them in ``unavailable_capabilities``.
+    6. Log any corrections made for observability.
 
     Returns a clean, safe decision dict, or ROUTER_FAILED if it is irrecoverable.
     """
@@ -152,6 +154,14 @@ def validate_decision(decision: dict) -> dict:
         d["capabilities"] = [c for c in d["capabilities"] if c in CAPABILITY_REGISTRY]
         corrections.append(f"stripped unknown capabilities: {unknown_caps}")
 
+    # --- Strip capabilities the user switched off or that are not connected ---
+    unavailable = unavailable or {}
+    blocked_caps = [c for c in d["capabilities"] if c in unavailable]
+    d["unavailable_capabilities"] = blocked_caps
+    if blocked_caps:
+        d["capabilities"] = [c for c in d["capabilities"] if c not in unavailable]
+        corrections.append(f"stripped unavailable capabilities: {blocked_caps}")
+
     if corrections:
         logger.warning(f"Router decision repaired — corrections: {corrections}")
 
@@ -169,10 +179,27 @@ class Router:
         self.model = model or config.model
         self.provider = get_provider(provider or config.provider)
 
-    def _build_system_prompt(self) -> str:
+    def _build_system_prompt(self, unavailable: dict[str, str] | None = None) -> str:
+        unavailable = unavailable or {}
         capabilities_desc = ""
         for cap, info in CAPABILITY_REGISTRY.items():
+            if cap in unavailable:
+                continue
             capabilities_desc += f"- {cap}: {info['description']} (MCP servers: {', '.join(info['mcps'])})\n"
+        if not capabilities_desc:
+            capabilities_desc = "(none: every capability is switched off or not connected)\n"
+
+        unavailable_desc = ""
+        if unavailable:
+            lines = "".join(f"- {cap}: {reason}\n" for cap, reason in unavailable.items())
+            unavailable_desc = (
+                "\nUnavailable Capabilities (never select these):\n"
+                f"{lines}"
+                "If the request needs one of these, use action \"respond\" and tell the user "
+                "that this capability is unavailable and why. For a capability switched off "
+                "in Settings, tell them they can turn it back on under Settings > Capabilities. "
+                "Do not pretend to do the task.\n"
+            )
 
         prompt = f"""{canonical_jarvis_context()}
 
@@ -180,7 +207,7 @@ You are the Router for Jarvis.
 Your job is to either answer a simple request directly or delegate it to the Worker.
 
 Available Capabilities:
-{capabilities_desc}
+{capabilities_desc}{unavailable_desc}
 
 You MUST return a JSON object with the following fields:
 - action: Either "respond" for a simple request you can answer reliably without tools, current information, or external actions, or "delegate" for everything else.
@@ -195,8 +222,8 @@ STRICT RULES:
 - Only use capability names exactly as listed above. Do not invent new capability names.
 - Use action "respond" only for greetings, casual conversation, simple factual questions, basic explanations, and other requests comfortably within your capabilities.
 - Use action "delegate" if the request needs any MCP tool, external action, web search, current or time-sensitive information, specialized or deep reasoning, multi-step execution, or if you are uncertain.
-- Any request involving Jarvis memory, including "remember me", "recollect your memory", "use your memory", recalling stored facts, or saving information, MUST use action "delegate" with capability "memory". Do not answer these from general knowledge or claim that memory is unavailable.
-- Requests involving WhatsApp, files, websites, messages, rides, or searching MUST also use action "delegate" with the matching capability.
+- Any request involving Jarvis memory, including "remember me", "recollect your memory", "use your memory", recalling stored facts, or saving information, MUST use action "delegate" with capability "memory", unless memory is listed under Unavailable Capabilities. Do not answer these from general knowledge or claim that memory is unavailable when it is listed as available.
+- Requests involving WhatsApp, files, websites, messages, rides, or searching MUST also use action "delegate" with the matching capability, unless that capability is listed under Unavailable Capabilities.
 - Never answer a request for latest, current, recent, live, or externally verified information from model knowledge. Delegate it.
 - For action "respond", set capabilities to [], worker_instruction to "", and put only the user-facing answer in response.
 - For action "delegate", set response to "" and provide the required capability names and worker_instruction.
@@ -219,15 +246,20 @@ Example output:
         user_message: str,
         context: list[dict],
         planner_result: dict | None = None,
+        unavailable_capabilities: dict[str, str] | None = None,
     ) -> dict:
         """
         Analyze user message and context to produce a structured routing decision.
+
+        ``unavailable_capabilities`` maps a capability name to the reason it cannot
+        be used (switched off in Settings, or not connected). Those capabilities are
+        left out of the prompt and stripped from the decision.
 
         Returns ROUTER_FAILED (Hard 4 sentinel) if the Router model is unavailable,
         times out, or returns unrecoverable output. The Orchestrator handles the fallback.
         """
         messages = [
-            {"role": "system", "content": self._build_system_prompt()}
+            {"role": "system", "content": self._build_system_prompt(unavailable_capabilities)}
         ]
 
         # Add a slice of recent conversation context (last 6 turns)
@@ -285,8 +317,10 @@ Example output:
 
             decision = json.loads(raw_content)
             # Hard 3: validate and sanitise before returning
-            decision = validate_decision(decision)
-            return self._enforce_capability_intent(decision, user_message)
+            decision = validate_decision(decision, unavailable_capabilities)
+            return self._enforce_capability_intent(
+                decision, user_message, unavailable_capabilities
+            )
 
         except json.JSONDecodeError as e:
             logger.error(f"Router returned invalid JSON: {e}")
@@ -314,15 +348,24 @@ Example output:
             return ROUTER_FAILED
 
     @staticmethod
-    def _enforce_capability_intent(decision: dict, user_message: str) -> dict:
-        """Prevent an overconfident direct answer from bypassing an obvious MCP request."""
+    def _enforce_capability_intent(
+        decision: dict,
+        user_message: str,
+        unavailable: dict[str, str] | None = None,
+    ) -> dict:
+        """Prevent an overconfident direct answer from bypassing an obvious MCP request.
+
+        A capability the user switched off is never forced back in: the Router's
+        direct answer is what tells the user it is off.
+        """
         if decision.get("action") != "respond":
             return decision
 
+        unavailable = unavailable or {}
         matched_caps = [
             capability
             for capability, pattern in _CAPABILITY_INTENT_PATTERNS.items()
-            if pattern.search(user_message)
+            if pattern.search(user_message) and capability not in unavailable
         ]
         if matched_caps:
             return {

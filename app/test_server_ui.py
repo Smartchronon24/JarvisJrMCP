@@ -158,3 +158,64 @@ def test_other_websites_cannot_switch_on_auto_mode(client, monkeypatch):
 def test_web_server_starts_in_manual_mode_by_default():
     from config import settings
     assert settings.TOOL_APPROVAL_MODE == "manual"
+
+
+def test_tool_call_log_is_served_and_filtered(client):
+    from app.bookkeeping.service import bookkeeping_service
+    bookkeeping_service.record_tool_call(call_id="exec-a", server="filesystem", tool="read_file",
+                                         outcome="rejected", approval="denied", arguments={"path": "notes.txt"})
+    bookkeeping_service.record_tool_call(call_id="exec-b", server="exa", tool="search",
+                                         outcome="succeeded", approval="auto", detail="results")
+    everything = client.get("/api/usage/tools").json()
+    assert [row["call_id"] for row in everything] == ["exec-b", "exec-a"]
+    rejected = client.get("/api/usage/tools?outcome=rejected").json()
+    assert [(r["tool"], r["approval"]) for r in rejected] == [("read_file", "denied")]
+    assert client.get("/api/usage/tools?outcome=nonsense").status_code == 400
+    summary = client.get("/api/usage/tools/summary").json()
+    assert summary["totals"]["rejected"] == 1 and summary["totals"]["succeeded"] == 1
+
+
+def test_bookkeeping_opens_no_database_until_it_is_used(tmp_path):
+    from app.bookkeeping.service import BookkeepingService
+    path = tmp_path / "nested" / "usage.db"
+    service = BookkeepingService(path)
+    assert not path.exists()
+    service.record_tool_call(call_id="exec-1", tool="read_file", outcome="rejected")
+    assert path.exists()
+    assert service.get_tool_calls()[0]["outcome"] == "rejected"
+
+
+def test_workspace_can_be_read_and_changed(client, monkeypatch, tmp_path):
+    from app.workspace import workspace
+
+    async def set_workspace(path):
+        info = {**workspace.info(), "path": str(workspace.set(path)), "terminal": "moved"}
+        return info
+
+    monkeypatch.setattr(server, "agent", SimpleNamespace(set_workspace=set_workspace))
+    target = tmp_path / "projects"
+    target.mkdir()
+
+    assert client.get("/api/workspace").json()["exists"] is True
+    changed = client.post("/api/workspace", json={"path": str(target)})
+    assert changed.status_code == 200 and changed.json()["path"] == str(target.resolve())
+    assert client.get("/api/workspace").json()["path"] == str(target.resolve())
+
+    bad = client.post("/api/workspace", json={"path": str(tmp_path / "missing")})
+    assert bad.status_code == 400 and "does not exist" in bad.json()["error"]
+    assert client.post("/api/workspace", json={"path": 5}).status_code == 400
+    # Another website cannot point Jarvis at a different folder.
+    assert client.post("/api/workspace", json={"path": str(target)},
+                       headers={"Origin": "https://evil.example"}).status_code == 403
+
+
+def test_workspace_cannot_change_during_a_request(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "agent", SimpleNamespace(set_workspace=None))
+
+    async def locked():
+        async with server.chat_lock:
+            return client.post("/api/workspace", json={"path": str(tmp_path)})
+
+    import asyncio
+    response = asyncio.run(locked())
+    assert response.status_code == 409

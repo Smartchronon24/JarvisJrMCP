@@ -110,6 +110,28 @@ _WORKFLOWS: Mapping[str, tuple[str, ...]] = {
     ),
 }
 
+# Tools that cannot finish their job alone. When a key tool is selected, its
+# companions are added too (if they are enabled and available), whichever
+# selector made the choice. Example: terminal__type never presses Enter, so
+# without sendKey the command just sits at the prompt.
+TOOL_COMPANIONS: Mapping[str, tuple[str, ...]] = {
+    "terminal__type": ("terminal__sendKey", "terminal__getContent"),
+    "terminal__sendKey": ("terminal__getContent",),
+}
+
+
+def with_companions(selected: Iterable[str], available: Iterable[str]) -> List[str]:
+    """Return ``selected`` plus the companions of its tools that are in ``available``."""
+    result = list(dict.fromkeys(selected))
+    available_set = set(available)
+    seen = set(result)
+    for name in list(result):
+        for companion in TOOL_COMPANIONS.get(name, ()):
+            if companion in available_set and companion not in seen:
+                result.append(companion)
+                seen.add(companion)
+    return result
+
 _CAPABILITY_TERMS: Mapping[str, tuple[str, ...]] = {
     "filesystem": ("file", "folder", "directory", "path"),
     "terminal": ("terminal", "shell", "command", "pytest", "npm", "run", "execute"),

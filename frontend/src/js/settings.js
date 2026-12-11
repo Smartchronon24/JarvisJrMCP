@@ -6,6 +6,13 @@
 
 // Every role the backend routes separately. A role missing here can't be changed from the UI.
 const LLM_ROLES = ['router', 'planner', 'worker', 'selector', 'default'];
+const PROVIDER_LABELS = {
+    ollama: 'Ollama (local)',
+    openai: 'OpenAI',
+    openrouter: 'OpenRouter',
+    anthropic: 'Anthropic',
+    gemini: 'Gemini',
+};
 
 class SettingsScreen {
     constructor() {
@@ -22,11 +29,13 @@ class SettingsScreen {
         this.llmProviders = {};
 
         this.setupEventListeners();
+        this.setupToggleSwitches();
         this.renderMcpToggles();
         this.loadSettings();
         this.loadLlmSettings();
 
         appState.on('mcp_status_changed', () => this.renderMcpToggles());
+        appState.on('mcp_toggled', () => this.renderMcpToggles());
     }
 
     setupEventListeners() {
@@ -106,7 +115,7 @@ class SettingsScreen {
     renderLlmProviders(role) {
         const select = document.getElementById(`${role}-provider`);
         select.innerHTML = Object.keys(this.llmProviders).map((provider) => {
-            const label = provider === 'ollama' ? 'Ollama (local)' : provider[0].toUpperCase() + provider.slice(1);
+            const label = PROVIDER_LABELS[provider] || provider[0].toUpperCase() + provider.slice(1);
             return `<option value="${provider}">${label}</option>`;
         }).join('');
         select.value = this.llmDraft[role].provider;
@@ -232,69 +241,101 @@ class SettingsScreen {
     }
 
     renderMcpToggles() {
-        const mcpSettings = appState.settings.mcp;
+        const servers = appState.mcpServers;
+        if (!servers.length) {
+            this.mcpTogglesContainer.innerHTML = '<p class="settings-note">No MCP servers are configured.</p>';
+            return;
+        }
 
-        this.mcpTogglesContainer.innerHTML = Object.keys(mcpSettings)
-            .map((mcpId) => {
-                const server = appState.mcpServers.find((s) => s.id === mcpId);
-                const enabled = mcpSettings[mcpId];
+        this.mcpTogglesContainer.innerHTML = servers
+            .map((server) => {
+                const id = this.escapeHtml(server.id);
+                const name = this.escapeHtml(server.name || server.id);
+                const description = this.escapeHtml(server.description || 'MCP server');
+                const connected = Boolean(server.connected);
+                const enabled = connected && appState.isMcpEnabled(server.id);
+                const toolCount = (server.tools || []).length;
 
-                if (!server) return '';
+                let state;
+                let meta;
+                if (!connected) {
+                    state = server.error ? 'Failed' : 'Offline';
+                    meta = server.error
+                        ? `Failed to start: ${this.escapeHtml(server.error)}`
+                        : 'Not connected, so Jarvis cannot use it. See the Tools page.';
+                } else {
+                    state = enabled ? 'On' : 'Off';
+                    const tools = `${toolCount} tool${toolCount === 1 ? '' : 's'}`;
+                    meta = enabled
+                        ? `${tools} visible to Jarvis.`
+                        : `${tools} hidden from Jarvis.`;
+                    if (server.warning) {
+                        meta += `<span class="mcp-toggle-warning">${this.escapeHtml(server.warning)}</span>`;
+                    }
+                }
+                const itemClass = !connected ? `unavailable${server.error ? ' failed' : ''}` : enabled ? 'on' : 'off';
+                const label = `${name}: ${connected ? (enabled ? 'on' : 'off') : 'not connected'}`;
 
                 return `
-                    <div class="mcp-toggle-item ${!enabled ? 'disabled' : ''}">
+                    <div class="mcp-toggle-item ${itemClass}">
                         <div class="mcp-toggle-info">
-                            <h3>${server.name}</h3>
-                            <p>${server.description}</p>
-                            ${server.connected ? '' : '<p class="mcp-not-connected">Not connected. See the Tools page.</p>'}
-                            <div class="mcp-disabled-message">
-                                Jarvis cannot use this capability when disabled.
-                            </div>
+                            <h3>${name}<span class="mcp-state">${state}</span></h3>
+                            <p>${description}</p>
+                            <p class="mcp-toggle-meta">${meta}</p>
                         </div>
-                        <div class="toggle-switch ${enabled ? 'active' : ''}" data-mcp-id="${mcpId}">
-                        </div>
+                        <button type="button" class="toggle-switch ${enabled ? 'active' : ''}"
+                            role="switch" aria-checked="${enabled}" aria-label="${label}"
+                            data-mcp-id="${id}" ${connected ? '' : 'disabled'}></button>
                     </div>
                 `;
             })
             .join('');
-
-        this.setupToggleSwitches();
     }
 
     setupToggleSwitches() {
-        document.querySelectorAll('.toggle-switch').forEach((toggle) => {
-            toggle.addEventListener('click', async () => {
-                const mcpId = toggle.dataset.mcpId;
-                const currentlyEnabled = toggle.classList.contains('active');
-                const newEnabled = !currentlyEnabled;
-
-                // Optimistically update UI
-                appState.toggleMcp(mcpId, newEnabled);
-                toggle.classList.toggle('active');
-                toggle.closest('.mcp-toggle-item').classList.toggle('disabled');
-
-                // Enforce on backend — backend is authoritative
-                try {
-                    const res = await fetch('/api/settings/mcp', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ server_name: mcpId, enabled: newEnabled }),
-                    });
-                    if (!res.ok) {
-                        console.warn(`[MCP Policy] Backend rejected toggle for '${mcpId}':`, await res.json());
-                        // Revert UI if backend rejected
-                        appState.toggleMcp(mcpId, currentlyEnabled);
-                        toggle.classList.toggle('active');
-                        toggle.closest('.mcp-toggle-item').classList.toggle('disabled');
-                    }
-                } catch (e) {
-                    console.warn('[MCP Policy] Could not reach backend to enforce toggle:', e);
-                    appState.toggleMcp(mcpId, currentlyEnabled);
-                    toggle.classList.toggle('active');
-                    toggle.closest('.mcp-toggle-item').classList.toggle('disabled');
-                }
-            });
+        // One delegated handler: the list is re-rendered, the container is not.
+        this.mcpTogglesContainer.addEventListener('click', (event) => {
+            const toggle = event.target.closest('.toggle-switch');
+            if (!toggle || toggle.disabled || toggle.getAttribute('aria-busy') === 'true') return;
+            this.setMcpEnabled(toggle, toggle.getAttribute('aria-checked') !== 'true');
         });
+    }
+
+    async setMcpEnabled(toggle, enabled) {
+        const mcpId = toggle.dataset.mcpId;
+        const server = appState.mcpServers.find((s) => s.id === mcpId);
+        const name = server ? server.name || server.id : mcpId;
+        toggle.setAttribute('aria-busy', 'true');
+        this.setMcpStatus('');
+
+        // The backend decides; the switch changes only once it agrees.
+        try {
+            const res = await fetch('/api/settings/mcp', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ server_name: mcpId, enabled }),
+            });
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(body.error || `the server answered ${res.status}`);
+            }
+            Object.entries(body).forEach(([id, value]) => {
+                if (typeof value === 'boolean' && id !== mcpId) appState.settings.mcp[id] = value;
+            });
+            appState.toggleMcp(mcpId, body[mcpId] ?? enabled);
+            this.setMcpStatus(`${name} turned ${enabled ? 'on' : 'off'}. Applies to the next request.`);
+        } catch (e) {
+            console.warn(`[MCP Policy] Could not turn ${mcpId} ${enabled ? 'on' : 'off'}:`, e);
+            this.setMcpStatus(`Could not turn ${name} ${enabled ? 'on' : 'off'}: ${e.message}`, true);
+        }
+        this.renderMcpToggles();
+    }
+
+    setMcpStatus(message, isError = false) {
+        const status = document.getElementById('mcp-status');
+        if (!status) return;
+        status.textContent = message;
+        status.classList.toggle('error', isError);
     }
 
     applyDensity(density) {

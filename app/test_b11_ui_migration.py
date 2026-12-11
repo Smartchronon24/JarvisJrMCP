@@ -18,7 +18,7 @@ class TestB11UiMigration:
             stylesheet = client.get("/css/style.css")
 
         assert page.status_code == 200
-        assert "JARVIS" in page.text
+        assert "<title>Jarvis" in page.text
         assert stylesheet.status_code == 200
 
     def test_claudex_studio_remains_available(self):
@@ -60,7 +60,8 @@ class TestB11UiMigration:
             called["http"] = True
             raise KeyboardInterrupt
 
-        monkeypatch.setattr(main, "start_bridge", fake_start_bridge)
+        monkeypatch.setattr(main.whatsapp_bridge, "start", fake_start_bridge)
+        monkeypatch.setattr(main.whatsapp_bridge, "stop", lambda: None)
         monkeypatch.setattr(main, "run_server", fake_run_server)
         monkeypatch.setattr(main.threading, "Thread", fake_runtime_thread)
         monkeypatch.setattr(main, "start_http_server", fake_http_server)

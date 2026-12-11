@@ -89,9 +89,11 @@ User Request → Router → Discovery → Selection → Tool Snapshot → Worker
 | `messaging` | WhatsApp | Read, search, and send WhatsApp messages. |
 | `filesystem` | Filesystem | Local file reads, writes, directory listings, and edits. |
 | `memory` | Memory | Long-term knowledge graph node creation and querying. |
-| `terminal` | Terminal | Command-line execution. Off by default: uncomment it in `config/settings.py` to use it. |
+| `terminal` | Terminal | Command-line execution in a `cmd` shell that starts in the workspace folder. |
 
-The filesystem server can only reach `data/FilesystemMCP`. To give it another folder, change its path in `config/settings.py`.
+The filesystem and terminal servers work in the **workspace folder**, which you choose in the UI. See [Workspace folder](#workspace-folder).
+
+Switching a server off under **Settings > Capabilities** hides its tools from the model and from the Router, so Jarvis says the capability is off instead of trying to use it.
 
 ---
 
@@ -135,8 +137,11 @@ JarvisMCP/
 │   │   ├── server.py      # B8 Local Runtime Server
 │   │   └── websocket.py   # B7 WebSocket Runtime Bridge
 │   ├── tools/             # Track A Tool Registry, Discovery, & Selector Engine
-│   └── server.py          # HTTP / SSE server entrypoint
+│   ├── server.py          # HTTP / SSE server entrypoint
+│   ├── whatsapp_bridge.py # Starts, watches and stops the WhatsApp bridge
+│   └── workspace.py       # Workspace folder and outside-path checks
 ├── claudex-studio/        # Claudex Studio browser frontend (HTML/CSS/JS + Xterm.js)
+├── frontend/              # Jarvis web UI (HTML/CSS/JS)
 ├── Implementation_Reports/# Comprehensive design & validation reports (Track A & Track B)
 ├── main.py                # Combined application entrypoint
 └── requirements.txt       # Python dependencies
@@ -149,7 +154,8 @@ JarvisMCP/
 ### 1. Prerequisites
 
 * **Python 3.10+** (Python 3.14 supported)
-* **Node.js** (required: the filesystem, memory, browser and web search MCP servers run through `npx`)
+* **Node.js** (required: the filesystem, memory, browser, terminal and web search MCP servers run through `npx`)
+* **Go 1.26+** (only to rebuild the WhatsApp bridge; see [WhatsApp bridge](#whatsapp-bridge))
 * **Ollama** with `nomic-embed-text` (for semantic tool search; without it, search falls back to keywords)
 * **uv** (recommended Python package installer)
 
@@ -176,6 +182,7 @@ python main.py
 This single command starts:
 1. **HTTP Web Application**: `http://127.0.0.1:8000` (serves the Jarvis UI; Claudex Studio remains at `/claudex-studio/`).
 2. **Runtime WebSocket Server**: `ws://127.0.0.1:8765`.
+3. **WhatsApp bridge** (`whatsapp-client.exe`), stopped again when Jarvis exits.
 
 Open `http://127.0.0.1:8000` in your web browser to access the Jarvis UI, or open `http://127.0.0.1:8000/claudex-studio/` to access **Claudex Studio**.
 
@@ -233,8 +240,12 @@ and `selector`. To add another OpenAI-compatible service, subclass
   appears there for a missing API key, an unreachable provider or Ollama being down.
 - **Tools page:** shows which MCP servers really connected. Hover over a failed server's badge
   for the reason.
+- **Chat:** each reply shows a small "Used N tools" card. Expand it to see each call's
+  arguments, result or error.
 - **Activity page:** lists every tool call with its arguments and result.
-- **Usage page:** includes the planner, router, selector and worker calls.
+- **Usage page:** includes the planner, router, selector and worker calls, and a **Tool calls**
+  log of every call the model asked for: run, failed, denied by you, or blocked. It is kept in
+  `data/bookkeeping/usage.db`.
 
 MCP servers switched off in Settings stay off after a restart (`data/mcp_policy.json`).
 
@@ -262,8 +273,8 @@ the tool and its arguments, with **Deny** and **Approve** buttons. Esc also deni
 The **Tool calls** switch in the chat header picks the mode. **Manual** asks for every call;
 **Auto** runs them without asking. A change applies from the next tool call, even within a
 running request. Jarvis always starts in Manual after a restart, so Auto is never left on by
-accident. The Activity page and the pipeline view show whether each call was approved by you or
-ran in Auto mode.
+accident. The Activity page and the tool card in the chat show whether each call was approved by
+you or ran in Auto mode. Calls that reach outside the workspace folder ask even in Auto mode.
 
 Waiting for an answer uses no model credits: the model's reply has already arrived, and the
 next model call is made only after you answer.
@@ -274,6 +285,64 @@ The terminal chat and the gateway used by external coding agents run tools witho
 |---|---|---|
 | `JARVIS_TOOL_APPROVAL_MODE` | `manual` | Mode Jarvis starts in: `manual` or `auto` |
 | `JARVIS_TOOL_APPROVAL_TIMEOUT` | `300` | Seconds before an unanswered card counts as denied |
+
+## Workspace folder
+
+The workspace is the one folder Jarvis's tools may use freely. The filesystem server can read
+and write there, and the terminal starts there. It defaults to `data/FilesystemMCP`.
+
+**Changing it:** click the folder button in the chat header (it shows the folder's name), or
+use the Workspace card in Settings. **Browse…** opens the Windows folder picker. You can also
+paste a path (quotes are fine) or pick a recent folder. The change applies at once, without a
+restart, and is saved in `data/workspace.json`. It can't be changed while a request is running.
+
+**Outside the workspace:** any tool call that reaches outside asks for your approval, even in
+Auto mode. The card lists the outside paths. Approving lets that one call through and nothing
+else.
+
+- **Filesystem:** the server itself only allows the workspace (through MCP roots), so it
+  refuses other paths on its own. For an approved call, Jarvis opens that folder for the one
+  call and closes it again straight after. Relative paths mean "in the workspace".
+- **Terminal:** commands that name another place ask first: a full path outside, `..`,
+  another drive, a network path, or folders like `%USERPROFILE%`. When you switch folders,
+  Jarvis runs `cd` in the terminal. If a program is still running there, the terminal stays
+  where it is and the UI says so.
+- **Other servers:** absolute file paths, such as a WhatsApp attachment, are checked the same way.
+
+**Jarvis's own files** (`data/`, `.env` and the WhatsApp login in
+`whatsapp-mcp/whatsapp-bridge/store/`) always ask, even if the workspace contains them, for
+example when the workspace is the Jarvis project folder. These folders can't be chosen as the
+workspace themselves.
+
+> **The terminal is not a sandbox.** Jarvis checks the command text, so a program such as
+> `python script.py` can still read other folders by itself. Switch the terminal off in
+> Settings if you want file access limited to the filesystem tools.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `JARVIS_WORKSPACE_FILE` | `data/workspace.json` | Where the chosen folder and recent folders are saved |
+
+## WhatsApp bridge
+
+`python main.py` starts the WhatsApp bridge (`whatsapp-mcp/whatsapp-bridge/whatsapp-client.exe`)
+and stops it on exit; if a bridge is already running on port 8080, Jarvis uses that one. The
+bridge's messages appear in the console with an explanation of known problems, and the Tools
+page shows its state.
+
+- **First run, or after being logged out:** scan the QR code printed in the console with
+  WhatsApp > Linked devices.
+- **"Client outdated (405)":** WhatsApp no longer accepts this build. Rebuild it with Go:
+
+```
+cd whatsapp-mcp/whatsapp-bridge
+go get go.mau.fi/whatsmeow@latest
+go mod tidy
+set CGO_ENABLED=0
+go build -o whatsapp-client.exe .
+```
+
+The bridge's databases use WAL mode with a busy timeout, so reads by the WhatsApp MCP server
+do not fail with `SQLITE_BUSY`.
 
 ## Hybrid tool retrieval
 

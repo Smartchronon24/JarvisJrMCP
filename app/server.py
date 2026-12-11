@@ -7,6 +7,8 @@ from pathlib import Path
 
 from urllib.parse import urlsplit
 
+from app import whatsapp_bridge
+from app.workspace import workspace
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse, RedirectResponse, Response
@@ -247,6 +249,8 @@ async def get_status(request):
         "failed_servers": agent.failed_servers,
         "provider_warning": provider_warning,
         "tool_search": agent.execution_gateway.tool_registry.semantic_status(),
+        "whatsapp_bridge": whatsapp_bridge.status(),
+        "workspace": workspace.info(),
     })
 
 
@@ -413,6 +417,77 @@ async def set_tool_approval_mode(request):
 
 
 # ---------------------------------------------------------------------------
+# Workspace: the folder the tools may use without asking
+# ---------------------------------------------------------------------------
+
+_browse_lock = asyncio.Lock()
+
+
+async def get_workspace(request):
+    """GET /api/workspace -> { path, name, exists, default, recent }"""
+    return JSONResponse(workspace.info())
+
+
+async def set_workspace(request):
+    """POST /api/workspace  { "path": "C:\\\\Users\\\\me\\\\Projects" }"""
+    if not agent:
+        return JSONResponse({"error": "Agent not initialized"}, status_code=503)
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    path = data.get("path") if isinstance(data, dict) else None
+    if not isinstance(path, str):
+        return JSONResponse({"error": "path must be a string"}, status_code=400)
+    # A request in progress may be in the middle of using the old folder.
+    if chat_lock.locked():
+        return JSONResponse(
+            {"error": "Jarvis is working on a request. Change the folder when it finishes."},
+            status_code=409,
+        )
+    try:
+        async with chat_lock:
+            info = await agent.set_workspace(path)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse(info)
+
+
+def _ask_for_folder(initial: str) -> str:
+    """Show the system's folder picker on this computer. Returns "" if cancelled."""
+    import tkinter
+    from tkinter import filedialog
+
+    root = tkinter.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)  # otherwise it can open behind the browser
+    try:
+        return filedialog.askdirectory(
+            parent=root, initialdir=initial, mustexist=True, title="Choose Jarvis's workspace folder"
+        ) or ""
+    finally:
+        root.destroy()
+
+
+async def browse_workspace(request):
+    """POST /api/workspace/browse -> { path } or { cancelled: true }.
+
+    Opens a folder picker on the machine running Jarvis, which is also where the
+    browser is (LocalOnlyMiddleware). The folder is only returned, not applied.
+    """
+    if _browse_lock.locked():
+        return JSONResponse({"error": "A folder picker is already open."}, status_code=409)
+    async with _browse_lock:
+        try:
+            chosen = await asyncio.to_thread(_ask_for_folder, str(workspace.path))
+        except Exception as exc:
+            return JSONResponse({"error": f"Could not open a folder picker: {exc}"}, status_code=500)
+    if not chosen:
+        return JSONResponse({"cancelled": True})
+    return JSONResponse({"path": str(Path(chosen))})
+
+
+# ---------------------------------------------------------------------------
 # LLM Provider & Model Configuration API (Phase C.1)
 # ---------------------------------------------------------------------------
 
@@ -521,7 +596,8 @@ async def list_llm_models(request):
     provider_name = request.query_params.get("provider") or get_model_config("default").provider
     try:
         provider = get_provider(provider_name)
-        models = provider.list_models()
+        # A network call: in a thread, so a slow provider does not freeze the server.
+        models = await asyncio.to_thread(provider.list_models)
         return JSONResponse({"provider": provider_name, "models": models})
     except ProviderError as exc:
         return JSONResponse({"error": str(exc)}, status_code=503)
@@ -640,6 +716,30 @@ async def get_usage_llm_recent(request):
     return JSONResponse(bookkeeping_service.get_recent_llm_usage(role=role, limit=limit))
 
 
+async def get_usage_tool_calls(request):
+    """
+    GET /api/usage/tools?outcome=rejected&limit=100
+    Tool calls the model asked for, newest first: succeeded, rejected, failed or blocked.
+    """
+    from app.bookkeeping.service import TOOL_CALL_OUTCOMES, bookkeeping_service
+    outcome = request.query_params.get("outcome") or None
+    if outcome is not None and outcome not in TOOL_CALL_OUTCOMES:
+        return JSONResponse(
+            {"error": f"outcome must be one of: {', '.join(TOOL_CALL_OUTCOMES)}"}, status_code=400
+        )
+    try:
+        limit = int(request.query_params.get("limit", 100))
+    except ValueError:
+        limit = 100
+    return JSONResponse(bookkeeping_service.get_tool_calls(outcome=outcome, limit=limit))
+
+
+async def get_usage_tool_summary(request):
+    """GET /api/usage/tools/summary — totals by outcome and per tool."""
+    from app.bookkeeping.service import bookkeeping_service
+    return JSONResponse(bookkeeping_service.get_tool_call_summary())
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -665,6 +765,9 @@ routes = [
     Route("/api/chat/approval", endpoint=answer_tool_approval, methods=["POST"]),
     Route("/api/settings/tool-approval", endpoint=get_tool_approval_mode, methods=["GET"]),
     Route("/api/settings/tool-approval", endpoint=set_tool_approval_mode, methods=["POST"]),
+    Route("/api/workspace", endpoint=get_workspace, methods=["GET"]),
+    Route("/api/workspace", endpoint=set_workspace, methods=["POST"]),
+    Route("/api/workspace/browse", endpoint=browse_workspace, methods=["POST"]),
     Route("/api/jarvis/gateway/session", endpoint=create_gateway_session, methods=["POST"]),
     Route("/api/jarvis/gateway", endpoint=gateway_request, methods=["POST"]),
     Route("/api/settings/mcp", endpoint=get_mcp_settings, methods=["GET"]),
@@ -683,6 +786,8 @@ routes = [
     Route("/api/usage/providers/{provider}/period", endpoint=get_usage_providers_period, methods=["GET"]),
     Route("/api/usage/llm", endpoint=get_usage_llm, methods=["GET"]),
     Route("/api/usage/llm/recent", endpoint=get_usage_llm_recent, methods=["GET"]),
+    Route("/api/usage/tools", endpoint=get_usage_tool_calls, methods=["GET"]),
+    Route("/api/usage/tools/summary", endpoint=get_usage_tool_summary, methods=["GET"]),
     Mount("/claudex-studio", app=StaticFiles(directory=str(CLAUDEX_STUDIO_DIR), html=True), name="claudex-studio"),
     Mount("/", app=StaticFiles(directory=str(LEGACY_FRONTEND_DIR), html=True), name="legacy-frontend"),
 ]

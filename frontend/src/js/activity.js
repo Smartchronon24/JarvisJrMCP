@@ -43,8 +43,9 @@ class ActivityScreen {
 
         if (executions.length === 0 && plans.length === 0) {
             this.activityList.innerHTML = `
-                <div style="text-align: center; padding: 40px; color: var(--text-tertiary);">
-                    <p>No tool executions matching your filters</p>
+                <div class="activity-empty">
+                    <strong>Nothing here yet</strong>
+                    Tool calls Jarvis makes in this session will show up here.
                 </div>
             `;
             return;
@@ -66,28 +67,24 @@ class ActivityScreen {
             ? execution.result 
             : JSON.stringify(execution.result, null, 2);
 
+        const serverName = appState.mcpServers.find((srv) => srv.id === execution.mcpServer)?.name || execution.mcpServer;
+        const toolName = String(execution.tool || '').replace(/[_-]+/g, ' ');
+        const duration = execution.status === 'running' ? '' : `${durationSec}s`;
+
         return `
-            <div class="tool-card" data-exec-id="${execution.id}">
-                <div class="tool-card-header">
+            <div class="tool-card" data-exec-id="${this.escapeHtml(String(execution.id))}">
+                <div class="tool-card-header" role="button" tabindex="0" aria-expanded="false">
+                    <span class="tool-card-icon">${serverIcon(execution.mcpServer)}</span>
                     <div class="tool-info">
-                        <div class="tool-status ${statusClass}">
-                            <span class="status-dot ${statusClass}"></span>
-                            <span>${statusLabel}</span>
-                        </div>
-                        <div>
-                            <strong>${execution.mcpServer}</strong>
-                            <div style="font-size: var(--text-sm); color: var(--text-tertiary);">
-                                ${execution.tool}
-                            </div>
-                        </div>
+                        <strong>${this.escapeHtml(toolName.charAt(0).toUpperCase() + toolName.slice(1))}</strong>
+                        <span>${this.escapeHtml(serverName)} · <code>${this.escapeHtml(execution.tool || '')}</code></span>
                     </div>
                     <div class="tool-meta">
-                        <div class="tool-duration">${durationSec}s</div>
-                        <button class="tool-expand-btn">
-                            <svg viewBox="0 0 24 24" style="width: 18px; height: 18px;">
-                                <path d="M7 10l5 5 5-5z" fill="currentColor"/>
-                            </svg>
-                        </button>
+                        <span class="tool-status ${statusClass}">
+                            <span class="status-dot ${statusClass}"></span>${statusLabel}
+                        </span>
+                        <span class="tool-duration">${duration}</span>
+                        <span class="tool-expand-btn">${icon('chevron')}</span>
                     </div>
                 </div>
                 <div class="tool-card-content">
@@ -97,7 +94,7 @@ class ActivityScreen {
                     </div>
                     <div class="tool-section">
                         <div class="tool-section-title">Result</div>
-                        <div class="tool-result">${this.escapeHtml(resultJson)}</div>
+                        <div class="tool-result">${this.escapeHtml(resultJson || '—')}</div>
                     </div>
                 </div>
             </div>
@@ -120,10 +117,18 @@ class ActivityScreen {
     }
 
     setupToolCardListeners() {
-        document.querySelectorAll('.tool-card-header').forEach((header) => {
-            header.addEventListener('click', () => {
+        this.activityList.querySelectorAll('.tool-card-header').forEach((header) => {
+            const toggle = () => {
                 const card = header.closest('.tool-card');
                 card.classList.toggle('expanded');
+                header.setAttribute('aria-expanded', card.classList.contains('expanded'));
+            };
+            header.addEventListener('click', toggle);
+            header.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    toggle();
+                }
             });
         });
     }
@@ -136,7 +141,7 @@ class ActivityScreen {
             '"': '&quot;',
             "'": '&#039;',
         };
-        return text.replace(/[&<>"']/g, (m) => map[m]);
+        return String(text ?? '').replace(/[&<>"']/g, (m) => map[m]);
     }
 }
 

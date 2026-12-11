@@ -1,72 +1,45 @@
+/* App shell: the sidebar sits on the canvas; each page sits on a raised panel. */
 .app-container {
     display: flex;
     height: 100vh;
-    background-color: var(--bg-primary);
+    background-color: var(--bg-canvas);
+    padding: 8px 8px 8px 0;
 }
 
 /* Sidebar */
 .sidebar {
-    width: 240px;
-    background-color: var(--surface);
-    border-right: 2px solid var(--border);
+    width: var(--sidebar-width);
+    flex-shrink: 0;
     display: flex;
     flex-direction: column;
+    background: transparent;
     overflow-y: auto;
-    box-shadow: var(--shadow-md);
     z-index: 100;
-    transition: background-color var(--transition-normal), border-color var(--transition-normal);
 }
 
 .sidebar-header {
-    padding: var(--spacing-md);
-    border-bottom: 2px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    gap: var(--spacing-md);
+    padding: 14px 18px 18px;
 }
 
 .jarvis-logo {
     display: flex;
     align-items: center;
-    gap: var(--spacing-md);
-    font-weight: var(--weight-bold);
-    font-size: var(--text-lg);
-    letter-spacing: 1px;
+    gap: 10px;
+    height: 36px;
 }
 
 .logo-icon {
-    width: 32px;
-    height: 32px;
+    width: 26px;
+    height: 26px;
+    flex-shrink: 0;
     color: var(--accent);
 }
 
 .logo-text {
-    letter-spacing: 2px;
-}
-
-.status-indicator {
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-sm);
-    font-size: var(--text-sm);
-    color: var(--text-secondary);
-}
-
-.status-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background-color: var(--success);
-    animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-}
-
-@keyframes pulse {
-    0%, 100% {
-        opacity: 1;
-    }
-    50% {
-        opacity: 0.7;
-    }
+    font-size: var(--text-lg);
+    font-weight: var(--weight-semibold);
+    letter-spacing: -0.01em;
+    color: var(--text-primary);
 }
 
 /* Navigation */
@@ -74,83 +47,137 @@
     flex: 1;
     display: flex;
     flex-direction: column;
-    padding: var(--spacing-md) 0;
+    gap: 2px;
+    padding: 0 10px;
 }
 
 .nav-item {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: var(--spacing-md);
-    padding: var(--spacing-md) var(--spacing-lg);
+    gap: 12px;
+    height: 38px;
+    padding: 0 12px;
+    border-radius: var(--radius-md);
     color: var(--text-secondary);
     font-size: var(--text-sm);
     font-weight: var(--weight-medium);
     text-align: left;
-    transition: all var(--transition-normal);
-    border-left: 3px solid transparent;
+    transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .nav-item:hover {
-    background-color: var(--surface-elevated);
+    background-color: var(--surface-hover);
     color: var(--text-primary);
 }
 
 .nav-item.active {
-    color: var(--accent);
-    background-color: rgba(139, 92, 246, 0.1);
-    border-left-color: var(--accent);
-}
-
-.nav-icon {
-    width: 20px;
-    height: 20px;
-}
-
-.sidebar-footer {
-    padding: var(--spacing-md);
-    border-top: 2px solid var(--border);
-    display: flex;
-    gap: var(--spacing-md);
-}
-
-.settings-btn {
-    width: 40px;
-    height: 40px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: var(--radius-md);
-    color: var(--text-secondary);
-    transition: all var(--transition-fast);
-}
-
-.settings-btn:hover {
-    background-color: var(--surface-elevated);
+    background-color: var(--surface-active);
     color: var(--text-primary);
 }
 
-.settings-btn svg {
-    width: 20px;
-    height: 20px;
+.nav-icon {
+    display: inline-flex;
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    color: var(--text-tertiary);
+    transition: color var(--transition-fast);
 }
 
-/* Main Content */
+.nav-icon svg {
+    width: 18px;
+    height: 18px;
+}
+
+.nav-item:hover .nav-icon {
+    color: var(--text-secondary);
+}
+
+.nav-item.active .nav-icon {
+    color: var(--accent);
+}
+
+.nav-label {
+    white-space: nowrap;
+}
+
+/* Footer: connection status and the profile/settings shortcut */
+.sidebar-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-sm);
+    padding: 12px 10px 10px 18px;
+}
+
+.status-indicator {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+}
+
+.status-dot {
+    width: 7px;
+    height: 7px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background-color: var(--success);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 18%, transparent);
+}
+
+@keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.55; }
+}
+
+.settings-btn {
+    width: 34px;
+    height: 34px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background-color: var(--surface-elevated);
+    color: var(--text-secondary);
+}
+
+.settings-btn span,
+.settings-btn svg {
+    display: inline-flex;
+    width: 17px;
+    height: 17px;
+}
+
+.settings-btn:hover {
+    background-color: var(--surface-active);
+    color: var(--text-primary);
+}
+
+/* Main content: one raised panel */
 .main-content {
     flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     background-color: var(--bg-primary);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-sm);
     overflow: hidden;
-    min-height: 0; /* critical: allows flex children to be constrained to viewport */
-    transition: background-color var(--transition-normal);
+    min-height: 0; /* lets flex children be constrained to the viewport */
 }
 
 .page {
     display: none;
     width: 100%;
     height: 100%;
-    animation: fadeIn var(--transition-normal);
-    transition: background-color var(--transition-normal), color var(--transition-normal);
+    min-height: 0;
+    animation: fadeIn var(--transition-normal) var(--ease);
 }
 
 .page.active {
@@ -159,37 +186,69 @@
 }
 
 @keyframes fadeIn {
-    from {
-        opacity: 0;
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: none; }
+}
+
+/* Shared page header used by Activity, Usage, Tools and Settings */
+.page-header {
+    width: 100%;
+    max-width: var(--content-width);
+    margin: 0 auto var(--spacing-lg);
+}
+
+.page-header h1 {
+    margin: 0;
+}
+
+.page-header p {
+    margin: 6px 0 0;
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+}
+
+/* Narrow screens: the sidebar becomes an icon rail instead of disappearing. */
+@media (max-width: 900px) {
+    .sidebar {
+        width: 64px;
     }
-    to {
-        opacity: 1;
+
+    .sidebar-header {
+        padding: 14px 0 18px;
+        display: flex;
+        justify-content: center;
+    }
+
+    .logo-text,
+    .nav-label,
+    .status-text {
+        display: none;
+    }
+
+    .sidebar-nav {
+        padding: 0 10px;
+        align-items: stretch;
+    }
+
+    .nav-item {
+        justify-content: center;
+        padding: 0;
+    }
+
+    .sidebar-footer {
+        flex-direction: column;
+        padding: 12px 0;
+        gap: 14px;
     }
 }
 
-/* Responsive */
-@media (max-width: 768px) {
-    .sidebar {
-        position: absolute;
-        top: 0;
-        left: 0;
-        height: 100vh;
-        transform: translateX(-100%);
-        transition: transform var(--transition-normal);
-        z-index: 1000;
-    }
-
-    .sidebar.open {
-        transform: translateX(0);
+@media (max-width: 560px) {
+    .app-container {
+        padding: 0;
     }
 
     .main-content {
-        width: 100%;
-    }
-}
-
-@media (max-width: 480px) {
-    .sidebar {
-        width: 100%;
+        border-radius: 0;
+        border: 0;
     }
 }

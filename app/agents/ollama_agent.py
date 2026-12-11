@@ -26,13 +26,15 @@ if sys.stderr.encoding and sys.stderr.encoding.lower() != 'utf-8':
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp import types as mcp_types
+from app.workspace import FILESYSTEM_SERVER, TERMINAL_SERVER, workspace
 from app.llm import ProviderError, get_model_config, get_provider
 from app.llm.config import provider_requires_api_key
 from app.tools import tool_registry
 from app.tools.discovery import DiscoveryRequest, tool_discovery
-from app.tools.execution import ToolExecutionGateway
+from app.tools.execution import ExecutionResult, ToolExecutionGateway
 from app.tools.models import ToolSnapshot
-from app.tools.selector import selector
+from app.tools.selector import selector, with_companions
 from app.state import ConversationMessage, PersistentStateStore, SharedSession
 
 # ---------------------------------------------------------------------------
@@ -95,10 +97,34 @@ _DENIED_TOOL_RESULT = {
 }
 
 
+_TERMINAL_PROMPT_MARKER = "⚡ mcp"  # what @ellery/terminal-mcp puts before cmd's prompt
+
+
+def _workspace_note() -> str:
+    return (
+        f"\nWorkspace folder: {workspace.path}\n"
+        "Files and terminal commands belong in this folder. Use full paths inside it. "
+        "Anything outside it needs the user's approval for each call, so only go "
+        "outside when the user asked for that place.\n"
+    )
+
+
 def _new_exec_id() -> str:
     # Approvals are matched by this id, so it must never repeat. id(tc) could:
     # a late click on an old card would then approve a different call.
     return f"exec-{uuid.uuid4().hex}"
+
+
+def _unavailable_capability_message(capabilities: list[str], reasons: dict[str, str]) -> str:
+    """Tell the user which capabilities are off and how to turn them back on."""
+    parts = [
+        f"{cap.replace('_', ' ')} ({reasons.get(cap, 'unavailable')})"
+        for cap in capabilities
+    ]
+    message = "I can't do that right now: " + "; ".join(parts) + "."
+    if any(reasons.get(cap, "").startswith("switched off") for cap in capabilities):
+        message += " You can turn it back on under Settings > Capabilities."
+    return message
 
 
 class JarvisAgent:
@@ -142,6 +168,8 @@ class JarvisAgent:
         self.set_tool_approval_mode(tool_approval_mode)
         self.tool_approval_timeout = TOOL_APPROVAL_TIMEOUT_SECONDS
         self._pending_approvals: dict[str, asyncio.Future] = {}
+        # Folders outside the workspace opened for the one approved call running now.
+        self._granted_folders: list[Path] = []
 
         # A8: Create execution gateway with optional bookkeeping callback
         self.execution_gateway = ToolExecutionGateway(
@@ -210,6 +238,72 @@ class JarvisAgent:
         future.set_result("approved" if approved else "denied")
         return True
 
+    # ------------------------------------------------------------------
+    # Workspace
+    # ------------------------------------------------------------------
+
+    async def _list_roots(self, _context) -> mcp_types.ListRootsResult:
+        """The folders the filesystem server may use: the workspace and any one-call grant."""
+        folders = [workspace.path, *self._granted_folders]
+        return mcp_types.ListRootsResult(roots=[
+            mcp_types.Root(uri=folder.as_uri(), name=folder.name or str(folder))
+            for folder in folders
+        ])
+
+    async def _roots_changed(self) -> None:
+        """Tell the filesystem server to fetch its folders again.
+
+        The server holds every tool call that arrives during a refresh until the
+        new folders are in force, so the next call already sees them.
+        """
+        session = self.sessions.get(FILESYSTEM_SERVER)
+        if session is None:
+            return
+        try:
+            await session.send_roots_list_changed()
+        except Exception as exc:
+            print(f"[WORKSPACE] Could not update the filesystem server's folders: {exc}")
+
+    async def set_workspace(self, path: str) -> dict:
+        """Point the tools at a new workspace folder. Raises ValueError for a bad path."""
+        new_path = workspace.set(path)
+        print(f"[WORKSPACE] Now {new_path}")
+        await self._roots_changed()
+        info = workspace.info()
+        info["terminal"] = await self._move_terminal(new_path)
+        return info
+
+    async def _move_terminal(self, new_path: Path) -> str:
+        """cd the terminal's shell into the workspace: "moved", "busy" or "unavailable".
+
+        The shell stays open between requests, so it is moved as a user would. If
+        a program is still running in it (a dev server, say), typing would go to
+        that program instead, so the terminal is left where it is.
+        """
+        terminal = self.sessions.get(TERMINAL_SERVER)
+        if terminal is None:
+            return "unavailable"
+        try:
+            screen = await terminal.call_tool("getContent", {"visibleOnly": True})
+            text = "".join(getattr(part, "text", "") for part in screen.content or [])
+            lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+            last = lines[-1] if lines else ""
+            # terminal-mcp starts cmd's prompt with this marker, then "$P$G" (path and ">").
+            at_prompt = not lines or text.strip() == "(empty terminal)" or last.endswith(">")
+            half_typed = last.startswith(_TERMINAL_PROMPT_MARKER) and ">" in last and not at_prompt
+            if not (at_prompt or half_typed):
+                print("[WORKSPACE] The terminal is running something; it stays in the old folder.")
+                return "busy"
+            if half_typed:
+                # A command was typed but never sent; Escape clears cmd's input line.
+                await terminal.call_tool("sendKey", {"key": "Escape"})
+            await terminal.call_tool("type", {"text": f'cd /d "{new_path}"'})
+            await terminal.call_tool("sendKey", {"key": "Enter"})
+            return "moved"
+        except Exception as exc:
+            print(f"[WORKSPACE] Could not move the terminal to the new folder: {exc}")
+            return "unavailable"
+
     def set_tool_approval_mode(self, mode: str) -> str:
         """Switch between "manual" (ask first) and "auto". Takes effect at the next tool call."""
         mode = str(mode).strip().lower()
@@ -219,12 +313,14 @@ class JarvisAgent:
         return mode
 
     async def _approve_tool_call(self, exec_id: str, agent_name: str, server_name: str,
-                                 tool_name: str, arguments: dict, outcome: dict):
+                                 tool_name: str, arguments: dict, outcome: dict,
+                                 outside: Optional[list[str]] = None):
         """Ask the user before a tool runs. Yields the events; sets outcome["approved"]
         and outcome["decision"].
 
         The mode is read here, at each call, so switching to Auto mid-request lets
         the remaining calls run. A card already on screen still needs an answer.
+        A call that reaches outside the workspace (``outside``) always asks.
 
         Waiting costs no model credits: the model's reply has been fully received
         before this point, and the next model call is made only after the answer.
@@ -232,7 +328,7 @@ class JarvisAgent:
         A denied, timed-out or cancelled call is recorded in the conversation so the
         model knows the tool did not run and does not claim it did.
         """
-        if self.tool_approval_mode == "auto":
+        if self.tool_approval_mode == "auto" and not outside:
             outcome["approved"], outcome["decision"] = True, "auto"
             return
 
@@ -240,6 +336,7 @@ class JarvisAgent:
             decision = "cancelled"
         else:
             # Registered before the event goes out, so even an instant click finds it.
+            asked_at = time.time()
             future = asyncio.get_running_loop().create_future()
             self._pending_approvals[exec_id] = future
             try:
@@ -251,14 +348,18 @@ class JarvisAgent:
                     "tool": tool_name,
                     "arguments": arguments,
                     "timeout_seconds": self.tool_approval_timeout,
+                    "outside_workspace": list(outside or []),
+                    "workspace": str(workspace.path),
                 }
-                print(f"[APPROVAL] Waiting for the user: {server_name}__{tool_name}")
+                where = f" (outside the workspace: {', '.join(outside)})" if outside else ""
+                print(f"[APPROVAL] Waiting for the user: {server_name}__{tool_name}{where}")
                 try:
                     decision = await asyncio.wait_for(future, self.tool_approval_timeout)
                 except asyncio.TimeoutError:
                     decision = "timed_out"
             finally:
                 self._pending_approvals.pop(exec_id, None)
+                outcome["wait_ms"] = int((time.time() - asked_at) * 1000)
 
         approved = decision == "approved"
         outcome["approved"], outcome["decision"] = approved, decision
@@ -273,7 +374,130 @@ class JarvisAgent:
             "decision": decision,
         }
         if not approved:
-            self._append_message({"role": "tool", "content": _DENIED_TOOL_RESULT[decision]})
+            message = _DENIED_TOOL_RESULT[decision]
+            if outside and decision != "cancelled":
+                message += (
+                    f" It reached outside the workspace folder ({workspace.path}): "
+                    f"{', '.join(outside)}. Work inside the workspace instead."
+                )
+            self._append_message({"role": "tool", "content": message})
+
+    def _record_tool_call(self, call: dict, outcome: str, **fields) -> None:
+        """Log one tool call in bookkeeping. Logging must never break the call it describes."""
+        try:
+            from app.bookkeeping.service import bookkeeping_service
+            bookkeeping_service.record_tool_call(
+                conversation_id=self.shared_session.conversation_id,
+                outcome=outcome,
+                **call,
+                **fields,
+            )
+        except Exception as exc:
+            print(f"[BOOKKEEPING] Could not record tool call {call.get('tool')}: {exc}")
+
+    async def _run_tool_call(self, agent_name: str, scoped_name: str, arguments: dict,
+                             allowed: Optional[set[str]] = None):
+        """Everything that happens to one tool call the model asked for. Yields UI events.
+
+        Each call ends in exactly one bookkeeping record: blocked, rejected,
+        failed or succeeded. The conversation gets a tool message every time,
+        so the model always learns what became of its request.
+        """
+        parts = scoped_name.split("__", 1)
+        server_name = parts[0] if len(parts) == 2 else scoped_name
+        real_tool_name = parts[1] if len(parts) == 2 else scoped_name
+        exec_id = _new_exec_id()
+        call = {"call_id": exec_id, "agent": agent_name, "server": server_name,
+                "tool": real_tool_name, "arguments": arguments}
+        label = "[WORKER]" if agent_name == "worker" else "[JARVIS] Fallback"
+
+        # A tool outside the snapshot (hallucinated or unavailable) never reaches the user.
+        if allowed is not None and scoped_name not in allowed:
+            error_msg = (
+                f"Tool '{scoped_name}' is not in the Worker's allowed tool list. "
+                f"Allowed: {sorted(allowed)}. "
+                "This call has been blocked by the tool-isolation guard."
+            )
+            print(f"\n{label} Tool call BLOCKED (Tool isolation guard): {scoped_name}")
+            self._append_message({"role": "tool", "content": f"[Blocked] {error_msg}"})
+            self._record_tool_call(call, "blocked", error_type="not_allowed", detail=error_msg)
+            yield {"type": "tool_call_error", "agent": agent_name, "id": exec_id,
+                   "server": server_name, "tool": real_tool_name, "error": error_msg}
+            return
+
+        # Relative filesystem paths mean "in the workspace"; the server would read them
+        # against its own folder. Then find anything outside the workspace.
+        arguments = workspace.normalize_arguments(server_name, arguments)
+        call["arguments"] = arguments
+        outside = workspace.outside_paths(server_name, real_tool_name, arguments)
+
+        approval: dict = {}
+        async for event in self._approve_tool_call(
+            exec_id, agent_name, server_name, real_tool_name, arguments, approval, outside
+        ):
+            yield event
+        if not approval["approved"]:
+            self._record_tool_call(call, "rejected", approval=approval["decision"],
+                                   wait_ms=approval.get("wait_ms"))
+            return
+
+        recorded = {"approval": approval["decision"], "wait_ms": approval.get("wait_ms")}
+        yield {"type": "tool_call_start", "agent": agent_name, "id": exec_id, "server": server_name,
+               "tool": real_tool_name, "arguments": arguments, "approval": approval["decision"]}
+        print(f"\n{label} Tool call:")
+        print(f"        {scoped_name} with args: {arguments}")
+
+        try:
+            result = await self._execute_with_grant(scoped_name, server_name, arguments, outside)
+        except asyncio.CancelledError:
+            # The browser went away mid-call. The tool may or may not have finished.
+            self._record_tool_call(call, "failed", error_type="interrupted",
+                                   detail="The request was closed while the tool was running.", **recorded)
+            raise
+        except Exception as exc:
+            error_msg = str(exc) or type(exc).__name__
+            print(f"\n{label} Tool execution failed: {scoped_name} - {error_msg}")
+            self._append_message({"role": "tool", "content": f"[Error] {error_msg}"})
+            self._record_tool_call(call, "failed", error_type="crashed", detail=error_msg, **recorded)
+            yield {"type": "tool_call_error", "agent": agent_name, "id": exec_id,
+                   "server": server_name, "tool": real_tool_name, "error": error_msg}
+            return
+
+        content = result.content if isinstance(result.content, str) else str(result.content)
+        self._append_message({"role": "tool", "content": content})
+        preview = content if len(content) <= 200 else content[:200] + "... [truncated]"
+        print(f"{label} Tool result:")
+        print(f"        {preview}")
+        duration_ms = (result.metadata or {}).get("duration_ms")
+
+        if result.is_error:
+            self._record_tool_call(call, "failed", error_type=result.error_type or result.status,
+                                   detail=content, result_chars=len(content),
+                                   duration_ms=duration_ms, **recorded)
+            yield {"type": "tool_call_error", "agent": agent_name, "id": exec_id,
+                   "server": server_name, "tool": real_tool_name, "error": content}
+            return
+
+        self._record_tool_call(call, "succeeded", detail=content, result_chars=len(content),
+                               duration_ms=duration_ms, **recorded)
+        yield {"type": "tool_call_result", "agent": agent_name, "id": exec_id,
+               "server": server_name, "tool": real_tool_name, "result": content}
+
+    async def _execute_with_grant(self, scoped_name: str, server_name: str,
+                                  arguments: dict, outside: list[str]) -> ExecutionResult:
+        """Run a tool. An approved filesystem call outside the workspace gets its
+        folders opened for this call only; they are closed again whatever happens."""
+        if not outside or server_name != FILESYSTEM_SERVER:
+            return await self.execute_tool_result(scoped_name, arguments)
+        self._granted_folders = workspace.grant_folders(outside)
+        print(f"[WORKSPACE] Opened for this call: {[str(f) for f in self._granted_folders]}")
+        await self._roots_changed()
+        try:
+            return await self.execute_tool_result(scoped_name, arguments)
+        finally:
+            self._granted_folders = []
+            # Shielded: even if the request is cancelled now, the folders still close.
+            await asyncio.shield(self._roots_changed())
 
     # ------------------------------------------------------------------
     # MCP enable/disable policy
@@ -358,6 +582,27 @@ class JarvisAgent:
                 active.append(self.provider.format_tool(server_name, mcp_tool))
         return active or None
 
+    def unavailable_capabilities(self) -> dict[str, str]:
+        """Return {capability: reason} for each capability the model must not use.
+
+        A capability is usable when at least one of its MCP servers is connected
+        and switched on. The reason tells the user what to do about it.
+        """
+        from app.agents.multi_agent import CAPABILITY_REGISTRY
+
+        unavailable: dict[str, str] = {}
+        for capability, info in CAPABILITY_REGISTRY.items():
+            servers = info["mcps"]
+            if any(server in self.enabled_mcps for server in servers):
+                continue
+            if any(server in self.sessions for server in servers):
+                unavailable[capability] = "switched off by the user in Settings"
+            elif any(server in self.failed_servers for server in servers):
+                unavailable[capability] = "its MCP server failed to start"
+            else:
+                unavailable[capability] = "no MCP server for it is connected"
+        return unavailable
+
     def get_mcp_policy(self) -> dict[str, bool]:
         """Return a dict of {server_name: enabled} for all known servers."""
         all_servers = set(self.sessions.keys())
@@ -396,12 +641,21 @@ class JarvisAgent:
         for server_name, config in MCP_SERVERS.items():
             try:
                 server_cwd = config.get("cwd")
+                args = list(config.get("args", []))
+                session_options = {}
+                if server_name == FILESYSTEM_SERVER:
+                    # The workspace is its only folder, from the start and through
+                    # roots afterwards, so a new workspace needs no restart.
+                    args.append(str(workspace.path))
+                    session_options["list_roots_callback"] = self._list_roots
+                elif server_name == TERMINAL_SERVER:
+                    server_cwd = str(workspace.path)
                 if server_cwd:
                     Path(server_cwd).mkdir(parents=True, exist_ok=True)
 
                 params = StdioServerParameters(
                     command=config["command"],
-                    args=config.get("args", []),
+                    args=args,
                     env=config.get("env"),
                     cwd=server_cwd,
                 )
@@ -409,7 +663,7 @@ class JarvisAgent:
                     stdio_client(params)
                 )
                 session = await self._exit_stack.enter_async_context(
-                    ClientSession(read, write)
+                    ClientSession(read, write, **session_options)
                 )
                 await session.initialize()
                 self.sessions[server_name] = session
@@ -490,6 +744,10 @@ class JarvisAgent:
     # ------------------------------------------------------------------
 
     async def execute_tool(self, scoped_name: str, arguments: dict) -> str:
+        """Run a tool and return only its text (terminal chat)."""
+        return (await self.execute_tool_result(scoped_name, arguments)).content
+
+    async def execute_tool_result(self, scoped_name: str, arguments: dict) -> ExecutionResult:
         """
         Execute a tool using the gateway abstraction.
 
@@ -524,11 +782,18 @@ class JarvisAgent:
             print(f"  [MCP] Status  : {result.status}")
             print(f"  [MCP] Result  : {result.content}")
 
-        return result.content
+        return result
 
     # ------------------------------------------------------------------
     # LLM turn
     # ------------------------------------------------------------------
+
+    def _messages_with_workspace(self) -> list[dict]:
+        """The conversation with the workspace folder added to the system prompt."""
+        first = self.conversation[0]
+        if first.get("role") != "system":
+            return self.conversation
+        return [{**first, "content": first["content"] + "\n" + _workspace_note()}, *self.conversation[1:]]
 
     async def chat(self, user_message: str) -> str:
         """Send a message, handle any tool calls, stream the reply to stdout."""
@@ -663,7 +928,7 @@ class JarvisAgent:
                 response = await asyncio.to_thread(
                     self.provider.chat,
                     model=self.model,
-                    messages=self.conversation,
+                    messages=self._messages_with_workspace(),
                     tools=tools_payload,
                     stream=True,
                 )
@@ -673,7 +938,7 @@ class JarvisAgent:
                         response = await asyncio.to_thread(
                             self.provider.chat,
                             model=self.model,
-                            messages=self.conversation,
+                            messages=self._messages_with_workspace(),
                             tools=None,
                             stream=True,
                         )
@@ -771,64 +1036,8 @@ class JarvisAgent:
                 for tc in tool_calls:
                     if self._cancel_requested:
                         break  # Stop pressed: don't run the tools still waiting.
-                    scoped_name = tc.function.name
-                    arguments = tc.function.arguments or {}
-                    parts = scoped_name.split("__", 1)
-                    server_name = parts[0] if len(parts) == 2 else scoped_name
-                    real_tool_name = parts[1] if len(parts) == 2 else scoped_name
-
-                    exec_id = _new_exec_id()
-                    approval: dict = {}
-                    async for event in self._approve_tool_call(
-                        exec_id, "jarvis", server_name, real_tool_name, arguments, approval
-                    ):
+                    async for event in self._run_tool_call("jarvis", tc.function.name, tc.function.arguments or {}):
                         yield event
-                    if not approval["approved"]:
-                        continue
-
-                    yield {
-                        "type": "tool_call_start",
-                        "agent": "jarvis",
-                        "id": exec_id,
-                        "server": server_name,
-                        "tool": real_tool_name,
-                        "arguments": arguments,
-                        "approval": approval["decision"],
-                    }
-
-                    print(f"\n[JARVIS] Fallback Tool call:")
-                    print(f"        {scoped_name} with args: {arguments}")
-
-                    try:
-                        result = await self.execute_tool(scoped_name, arguments)
-                        self._append_message({"role": "tool", "content": result})
-                        
-                        result_str = str(result)
-                        if len(result_str) > 200:
-                            result_str = result_str[:200] + "... [truncated]"
-                        print(f"[JARVIS] Fallback Tool result:")
-                        print(f"        {result_str}")
-
-                        yield {
-                            "type": "tool_call_result",
-                            "agent": "jarvis",
-                            "id": exec_id,
-                            "server": server_name,
-                            "tool": real_tool_name,
-                            "result": result,
-                        }
-                    except Exception as exc:
-                        error_msg = str(exc)
-                        print(f"\n[JARVIS] Fallback Tool execution failed: {scoped_name} - {error_msg}")
-                        self._append_message({"role": "tool", "content": f"[Error] {error_msg}"})
-                        yield {
-                            "type": "tool_call_error",
-                            "agent": "jarvis",
-                            "id": exec_id,
-                            "server": server_name,
-                            "tool": real_tool_name,
-                            "error": error_msg,
-                        }
 
                 continue
 
@@ -917,10 +1126,14 @@ class JarvisAgent:
 
         print(f"\n[ROUTER] Starting")
         print(f"[ROUTER] Model: {router.model}")
+        unavailable_caps = self.unavailable_capabilities()
+        if unavailable_caps:
+            print(f"[ROUTER] Unavailable capabilities: {unavailable_caps}")
         decision = await router.route(
             user_message,
             self.conversation,
             planner_result.to_dict() if planner_result else None,
+            unavailable_capabilities=unavailable_caps,
         )
 
         # -----------------------------------------------------------------------
@@ -940,6 +1153,20 @@ class JarvisAgent:
         print(f"        response: {decision.get('response')}")
         print(f"        worker_instruction: {decision.get('worker_instruction')}")
         print(f"        reason: {decision.get('reason')}")
+
+        blocked_caps = [
+            cap for cap in decision.get("unavailable_capabilities", [])
+            if cap in unavailable_caps
+        ]
+        if decision.get("action") == "delegate" and blocked_caps and not decision.get("capabilities"):
+            # Every capability the Router picked is off: say so instead of running
+            # a Worker that has no tools and might pretend to do the task.
+            decision = {
+                **decision,
+                "action": "respond",
+                "response": _unavailable_capability_message(blocked_caps, unavailable_caps),
+            }
+            print("[ROUTER] Requested capabilities are unavailable; answering directly.")
 
         if decision.get("action") == "respond":
             response_text = decision["response"]
@@ -1013,9 +1240,20 @@ class JarvisAgent:
         if candidate_snapshot.tools and not selected_names:
             print("[TOOL SEARCH] Selector found no confident matches; using capability candidates.")
             selected_names = candidate_snapshot.tool_names
-        selected_set = set(selected_names)
+        # Add tools the selected ones depend on (e.g. terminal type → sendKey),
+        # even when retrieval did not return them as candidates.
+        server_tools = {
+            meta.name: meta
+            for meta in tool_registry.get_tools(
+                servers=resolved_servers, enabled_only=True, available_only=True
+            )
+        } if resolved_servers else {}
+        pool = {meta.name: meta for meta in candidate_snapshot.tools}
+        for name, meta in server_tools.items():
+            pool.setdefault(name, meta)
+        selected_names = with_companions(selected_names, pool)
         snapshot = ToolSnapshot(
-            tools=[meta for meta in candidate_snapshot.tools if meta.name in selected_set]
+            tools=[pool[name] for name in selected_names if name in pool]
         )
 
         # Boundary: ToolSnapshot -> provider format (using self.tool_map for raw tools)
@@ -1056,6 +1294,13 @@ class JarvisAgent:
         worker_sys_prompt = worker.build_system_prompt(
             decision.get("worker_instruction") or user_message
         )
+        worker_sys_prompt += _workspace_note()
+        if blocked_caps:
+            worker_sys_prompt += (
+                "\nUnavailable for this task: "
+                + _unavailable_capability_message(blocked_caps, unavailable_caps)
+                + " Do the rest of the task, and tell the user which part you could not do.\n"
+            )
 
         loop_index = 0
         MAX_LOOPS = 20  # guard against runaway tool loops
@@ -1239,88 +1484,12 @@ class JarvisAgent:
                 for tc in tool_calls:
                     if self._cancel_requested:
                         break  # Stop pressed: don't run the tools still waiting.
-                    scoped_name = tc.function.name
-                    arguments = tc.function.arguments or {}
-                    parts = scoped_name.split("__", 1)
-                    server_name = parts[0] if len(parts) == 2 else scoped_name
-                    real_tool_name = parts[1] if len(parts) == 2 else scoped_name
-
-                    exec_id = _new_exec_id()
-
-                    # -----------------------------------------------------------
-                    # Hard 1: Strict tool isolation — block any tool not in the
-                    # Worker's explicitly allowed set (hallucination protection)
-                    # -----------------------------------------------------------
-                    if scoped_name not in worker.allowed_tool_names:
-                        error_msg = (
-                            f"Tool '{scoped_name}' is not in the Worker's allowed tool list. "
-                            f"Allowed: {sorted(worker.allowed_tool_names)}. "
-                            "This call has been blocked by the tool-isolation guard."
-                        )
-                        print(f"\n[WORKER] Tool call BLOCKED (Tool isolation guard): {scoped_name}")
-                        self._append_message({"role": "tool", "content": f"[Blocked] {error_msg}"})
-                        yield {
-                            "type": "tool_call_error",
-                            "agent": "worker",
-                            "id": exec_id,
-                            "server": server_name,
-                            "tool": real_tool_name,
-                            "error": error_msg,
-                        }
-                        continue
-
-                    # Only allowed tools get this far: a blocked call never reaches the user.
-                    approval: dict = {}
-                    async for event in self._approve_tool_call(
-                        exec_id, "worker", server_name, real_tool_name, arguments, approval
+                    # Hard 1: only tools in the Worker's snapshot may run.
+                    async for event in self._run_tool_call(
+                        "worker", tc.function.name, tc.function.arguments or {},
+                        allowed=worker.allowed_tool_names,
                     ):
                         yield event
-                    if not approval["approved"]:
-                        continue
-
-                    yield {
-                        "type": "tool_call_start",
-                        "agent": "worker",
-                        "id": exec_id,
-                        "server": server_name,
-                        "tool": real_tool_name,
-                        "arguments": arguments,
-                        "approval": approval["decision"],
-                    }
-
-                    print(f"\n[WORKER] Tool call:")
-                    print(f"        {scoped_name} with args: {arguments}")
-
-                    try:
-                        result = await self.execute_tool(scoped_name, arguments)
-                        self._append_message({"role": "tool", "content": result})
-                        
-                        result_str = str(result)
-                        if len(result_str) > 200:
-                            result_str = result_str[:200] + "... [truncated]"
-                        print(f"[WORKER] Tool result:")
-                        print(f"        {result_str}")
-
-                        yield {
-                            "type": "tool_call_result",
-                            "agent": "worker",
-                            "id": exec_id,
-                            "server": server_name,
-                            "tool": real_tool_name,
-                            "result": result,
-                        }
-                    except Exception as exc:
-                        error_msg = str(exc)
-                        print(f"\n[WORKER] Tool execution failed: {scoped_name} - {error_msg}")
-                        self._append_message({"role": "tool", "content": f"[Error] {error_msg}"})
-                        yield {
-                            "type": "tool_call_error",
-                            "agent": "worker",
-                            "id": exec_id,
-                            "server": server_name,
-                            "tool": real_tool_name,
-                            "error": error_msg,
-                        }
 
                 # Loop again to get the post-tool reply
                 continue

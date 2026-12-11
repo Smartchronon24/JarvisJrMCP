@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -10,7 +11,9 @@ import pytest
 from app.agents import multi_agent, ollama_agent
 from app.agents.multi_agent import Router
 from app.agents.ollama_agent import JarvisAgent
+from app.bookkeeping.service import bookkeeping_service
 from app.tools import tool_registry
+from app.tools.execution import ExecutionResult
 from app.tools.selector import selector
 
 TOOL = "demo__send"
@@ -42,7 +45,7 @@ class ScriptedProvider:
 
 @pytest.fixture
 def run(monkeypatch):
-    def _run(turns, on_event=None, approval=False, allowed=TOOL):
+    def _run(turns, on_event=None, approval=False, allowed=TOOL, tool_result=None):
         provider = ScriptedProvider(turns)
         for module in (ollama_agent, multi_agent):
             monkeypatch.setattr(module, "get_provider", lambda name, p=provider: p)
@@ -62,9 +65,11 @@ def run(monkeypatch):
 
         async def execute(name, args):
             calls.append(name)
-            return "sent"
+            if tool_result is not None:
+                return tool_result(name, args)
+            return ExecutionResult(status="success", content="sent", metadata={"duration_ms": 5})
 
-        agent.execute_tool = execute
+        agent.execute_tool_result = execute
 
         async def collect():
             events = []
@@ -305,9 +310,9 @@ def test_fallback_path_asks_too(monkeypatch):
 
     async def execute(name, args):
         calls.append(name)
-        return "sent"
+        return ExecutionResult(status="success", content="sent")
 
-    agent.execute_tool = execute
+    agent.execute_tool_result = execute
 
     async def collect():
         events = []
@@ -321,3 +326,109 @@ def test_fallback_path_asks_too(monkeypatch):
     assert calls == []
     assert "tool_approval_required" in types(events)
     assert "tool_call_start" not in types(events)
+
+
+# ---------------------------------------------------------------------------
+# Bookkeeping: every tool call the model asks for is logged, whatever happens.
+# ---------------------------------------------------------------------------
+
+def logged():
+    return bookkeeping_service.get_tool_calls()
+
+
+def test_successful_call_is_logged_with_its_result(run):
+    events, *_ = run([call(), text("Done.")])
+    [row] = logged()
+    assert (row["server"], row["tool"], row["outcome"], row["approval"]) == ("demo", "send", "succeeded", "auto")
+    assert json.loads(row["arguments"]) == {"to": "sam"}
+    assert (row["detail"], row["result_chars"], row["duration_ms"]) == ("sent", 4, 5)
+    assert row["call_id"] == next(e["id"] for e in events if e["type"] == "tool_call_start")
+
+
+def test_rejected_call_is_logged_with_the_reason_and_wait(run):
+    run([call(), text("Not sent.")], on_event=answer(False), approval=True)
+    [row] = logged()
+    assert (row["outcome"], row["approval"]) == ("rejected", "denied")
+    assert row["wait_ms"] is not None and row["duration_ms"] is None
+
+
+def test_timed_out_and_stopped_calls_are_logged_as_rejected(run):
+    def shorten(event, agent):
+        if event["type"] == "request_start":
+            agent.tool_approval_timeout = 0.01
+
+    run([call(), text("Not sent.")], on_event=shorten, approval=True)
+
+    def stop(event, agent):
+        if event["type"] == "tool_approval_required":
+            agent.request_cancel()
+
+    run([call(), text("Done.")], on_event=stop, approval=True)
+    assert [(r["outcome"], r["approval"]) for r in logged()] == [("rejected", "cancelled"), ("rejected", "timed_out")]
+
+
+def test_tool_outside_the_snapshot_is_logged_as_blocked(run):
+    run([call("other__tool"), text("Done.")], approval=True)
+    [row] = logged()
+    assert (row["server"], row["tool"], row["outcome"], row["error_type"]) == ("other", "tool", "blocked", "not_allowed")
+
+
+def test_tool_error_is_failed_in_the_log_and_the_ui(run):
+    bad_args = lambda name, args: ExecutionResult.from_error(
+        status="invalid_arguments", error_type="invalid_arguments",
+        message="[Validation Error] Missing required arguments: ['message']", retryable=False)
+    events, provider, *_ = run([call(), text("I could not send it.")], tool_result=bad_args)
+    [row] = logged()
+    assert (row["outcome"], row["error_type"]) == ("failed", "invalid_arguments")
+    assert "Missing required" in row["detail"]
+    error = next(e for e in events if e["type"] == "tool_call_error")
+    assert "Missing required" in error["error"]
+    assert "tool_call_result" not in types(events)
+    # The model still hears exactly what went wrong.
+    assert any("Missing required" in str(m.get("content")) for m in provider.requests[-1]["messages"])
+
+
+def test_crashing_tool_is_logged_and_the_request_carries_on(run):
+    def crash(name, args):
+        raise RuntimeError("MCP server died")
+
+    events, *_ = run([call(), text("It failed.")], tool_result=crash)
+    [row] = logged()
+    assert (row["outcome"], row["error_type"], row["detail"]) == ("failed", "crashed", "MCP server died")
+    assert events[-1] == {"type": "request_complete", "agent": "jarvis"}
+
+
+def test_junk_output_is_stored_shortened_with_its_real_size(run):
+    junk = "\x00garbage" * 10_000
+    run([call(), text("Done.")], tool_result=lambda n, a: ExecutionResult(status="success", content=junk))
+    [row] = logged()
+    assert row["result_chars"] == len(junk)
+    assert len(row["detail"]) < 1100 and "more characters not stored" in row["detail"]
+
+
+def test_credentials_in_arguments_are_not_stored(run):
+    secret_call = SimpleNamespace(function=SimpleNamespace(name=TOOL, arguments={"to": "sam", "api_key": "sk-123"}))
+    turn = SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[secret_call]),
+                           prompt_eval_count=None, eval_count=None)
+    run([turn, text("Done.")])
+    stored = json.loads(logged()[0]["arguments"])
+    assert stored == {"to": "sam", "api_key": "[REDACTED]"}
+
+
+def test_a_broken_log_never_breaks_the_tool_call(run, monkeypatch):
+    def broken(**kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(bookkeeping_service, "record_tool_call", broken)
+    events, _, calls, _ = run([call(), text("Done.")])
+    assert calls == [TOOL]
+    assert "tool_call_result" in types(events)
+
+
+def test_summary_counts_each_outcome_per_tool(run):
+    run([call(), text("Done.")])
+    run([call(), text("No.")], on_event=answer(False), approval=True)
+    summary = bookkeeping_service.get_tool_call_summary()
+    assert summary["totals"] == {"succeeded": 1, "rejected": 1, "failed": 0, "blocked": 0}
+    [tool] = summary["tools"]
+    assert (tool["tool"], tool["calls"], tool["succeeded"], tool["rejected"]) == ("send", 2, 1, 1)

@@ -103,7 +103,7 @@ func NewMessageStore() (*MessageStore, error) {
 	}
 
 	// Open SQLite database for messages
-	db, err := sql.Open("sqlite", "file:store/messages.db?_foreign_keys=on")
+	db, err := sql.Open("sqlite", "file:store/messages.db?"+sqliteWriterOptions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open message database: %v", err)
 	}
@@ -2728,6 +2728,12 @@ func webhookStartupMessage(forwardSelf bool) string {
 	return "FORWARD_SELF disabled: self messages will NOT be forwarded"
 }
 
+// sqliteWriterOptions is shared by both bridge databases. Without a busy
+// timeout SQLite fails at once with SQLITE_BUSY whenever two connections
+// overlap, which happens during the initial app-state sync and whenever the
+// MCP server reads the store. WAL lets those readers run alongside the writer.
+const sqliteWriterOptions = "_foreign_keys=on&_busy_timeout=10000&_journal_mode=WAL"
+
 func main() {
 	flag.Parse()
 
@@ -2746,7 +2752,7 @@ func main() {
 		return
 	}
 
-	container, err := sqlstore.New(context.Background(), "sqlite", "file:store/whatsapp.db?_foreign_keys=on", dbLog)
+	container, err := sqlstore.New(context.Background(), "sqlite", "file:store/whatsapp.db?"+sqliteWriterOptions, dbLog)
 	if err != nil {
 		logger.Errorf("Failed to connect to database: %v", err)
 		return

@@ -66,7 +66,9 @@ MCP_SERVERS = {
     },
     "filesystem": {
         "command": "npx.cmd",
-        "args": ["-y", "@modelcontextprotocol/server-filesystem", str(BASE_DIR / "data" / "FilesystemMCP")],
+        # The allowed folder is the workspace (app/workspace.py), added at startup
+        # and changed from the UI while running. Do not list folders here.
+        "args": ["-y", "@modelcontextprotocol/server-filesystem"],
         "env": {
             **_SERVER_ENV,
         },
@@ -118,18 +120,18 @@ MCP_SERVERS = {
             # If running from different locations, set WHATSAPP_BRIDGE_TOKEN.
         },
     },
-    # "terminal": {
-    #     # elleryfamilia/terminal-mcp — full PTY-based headless terminal MCP.
-    #     # --headless: embedded PTY + MCP server served over stdio (no socket needed).
-    #     # --cols/--rows: reasonable default terminal dimensions.
-    #     # CWD is set to BASE_DIR so commands default to the Jarvis project root.
-    #     "command": "npx.cmd",
-    #     "args": ["-y", "@ellery/terminal-mcp", "--headless", "--cols", "120", "--rows", "40"],
-    #     "cwd": str(BASE_DIR),
-    #     "env": {
-    #         **_SERVER_ENV,
-    #     },
-    # },
+     "terminal": {
+         # elleryfamilia/terminal-mcp — full PTY-based headless terminal MCP.
+         # --headless: embedded PTY + MCP server served over stdio (no socket needed).
+         # --cols/--rows: reasonable default terminal dimensions.
+         # The shell starts in the workspace (app/workspace.py); this cwd is replaced.
+         "command": "npx.cmd",
+         "args": ["-y", "@ellery/terminal-mcp", "--headless", "--cols", "120", "--rows", "40"],
+         "cwd": str(BASE_DIR),
+         "env": {
+             **_SERVER_ENV,
+         },
+     },
 }
 
 SYSTEM_PROMPT = canonical_jarvis_context() + """

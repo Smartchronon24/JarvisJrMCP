@@ -357,3 +357,17 @@ def test_each_capability_keeps_its_tools_in_a_multi_capability_request():
     assert any(name.startswith("web__") for name in found)
     assert len(found) == len(set(found))
 
+
+
+def test_terminal_type_brings_send_key_and_get_content():
+    """terminal__type never presses Enter, so sendKey must come with it."""
+    from app.tools.selector import with_companions
+
+    available = ["terminal__type", "terminal__sendKey", "terminal__getContent", "terminal__createSession"]
+    assert with_companions(["terminal__type", "terminal__getContent"], available) == [
+        "terminal__type", "terminal__getContent", "terminal__sendKey",
+    ]
+    # Companions that are switched off or unavailable are not added.
+    assert with_companions(["terminal__type"], ["terminal__type"]) == ["terminal__type"]
+    # Unrelated selections are left alone.
+    assert with_companions(["web__search"], available) == ["web__search"]

@@ -256,9 +256,10 @@ class AppState {
                 // Map the connected MCPs and their tools
                 const failed = status.failed_servers || {};
                 const known = new Set(this.mcpServers.map(server => server.id));
-                const extra = status.mcp_servers
-                    .filter(s => !known.has(s.id))
-                    .map(s => ({ id: s.id, name: s.id, description: 'MCP server', icon: '🔧' }));
+                const backendIds = [...status.mcp_servers.map(s => s.id), ...Object.keys(failed)];
+                const extra = [...new Set(backendIds)]
+                    .filter(id => !known.has(id))
+                    .map(id => ({ id, name: id, description: 'MCP server', icon: '🔧' }));
                 this.mcpServers = [...this.mcpServers, ...extra].map(server => {
                     const backendServer = status.mcp_servers.find(s => s.id === server.id);
                     return {
@@ -266,6 +267,8 @@ class AppState {
                         connected: Boolean(backendServer),
                         tools: backendServer ? backendServer.tools : [],
                         error: failed[server.id] || null,
+                        // WhatsApp needs its bridge as well as its MCP server.
+                        warning: server.id === 'whatsapp' ? bridgeWarning(status.whatsapp_bridge) : null,
                     };
                 });
 
@@ -284,6 +287,11 @@ class AppState {
             console.error("Failed to load initial backend data:", e);
         }
     }
+}
+
+function bridgeWarning(bridge) {
+    if (!bridge || bridge.state === 'running') return null;
+    return `WhatsApp bridge not running: ${bridge.detail || bridge.state}`;
 }
 
 const appState = new AppState();

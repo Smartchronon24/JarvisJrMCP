@@ -20,13 +20,11 @@ class ChatInterface {
         this.conversationContainer = document.getElementById('conversation');
         this.composerContainer = document.querySelector('.composer-container');
 
-        // Pipeline state: kept in memory, never reconstructed from DOM
-        this.currentPipeline = null;
-
         // The tool call waiting for the user's answer: { id, node, timer }
         this.approval = null;
 
         this.setupEventListeners();
+        this._setupActivityToggles();
         this.renderConversation();
 
         appState.on('message_added', () => this.renderConversation());
@@ -136,7 +134,6 @@ class ChatInterface {
                 throw new Error(result.error || `Server returned ${response.status}`);
             }
 
-            this.currentPipeline = null;
             appState.clearMessages();
         } catch (error) {
             window.alert(`Could not clear chat history: ${error.message}`);
@@ -173,6 +170,7 @@ class ChatInterface {
         // Add placeholder assistant message for live updates
         const assistantMsg = appState.addMessage('assistant', '');
         this.renderConversation();
+        this._scrollToBottom();
 
         try {
             await this._streamResponse(content, assistantMsg);
@@ -245,13 +243,13 @@ class ChatInterface {
     _handleEvent(event, assistantMsg, activeToolExecs) {
         switch (event.type) {
             case 'request_start':
-                // Hard 11: Create pipeline widget at the start of every real request
-                this.currentPipeline = this._createPipelineWidget();
+                // Tool activity belongs to the reply it produced, so it survives re-renders.
+                assistantMsg.activity = { key: `act-${Date.now()}`, open: false, steps: [] };
                 break;
 
             case 'pipeline_state':
-                // Hard 11/12/13: All stage transitions go through one handler — no branching in JS
-                if (this.currentPipeline) this._updatePipelineStage(this.currentPipeline, event);
+                this._recordStep(assistantMsg, event.stage, { kind: 'stage', ...event });
+                this._showStageModel(event);
                 break;
 
             case 'assistant_start':
@@ -271,16 +269,13 @@ class ChatInterface {
 
             case 'tool_approval_required':
                 this._showApprovalCard(event);
-                if (this.currentPipeline) {
-                    this._updatePipelineStage(this.currentPipeline, {
-                        stage: `mcp__${event.id}`,
-                        status: 'awaiting',
-                        _is_mcp_call: true,
-                        _tool_name: event.tool,
-                        _server: event.server,
-                        _args: event.arguments,
-                    });
-                }
+                this._recordStep(assistantMsg, event.id, {
+                    kind: 'tool',
+                    status: 'awaiting',
+                    server: event.server,
+                    tool: event.tool,
+                    args: event.arguments,
+                });
                 break;
 
             case 'tool_approval_resolved': {
@@ -294,14 +289,14 @@ class ChatInterface {
                 }[event.decision] || 'Not approved';
                 const exec = appState.addToolExecution(event.server, event.tool, event.arguments || {});
                 appState.failToolExecution(exec.id, reason);
-                if (this.currentPipeline) {
-                    this._updatePipelineStage(this.currentPipeline, {
-                        stage: `mcp__${event.id}`,
-                        status: 'denied',
-                        _is_mcp_call: true,
-                        _error: reason,
-                    });
-                }
+                this._recordStep(assistantMsg, event.id, {
+                    kind: 'tool',
+                    status: 'denied',
+                    server: event.server,
+                    tool: event.tool,
+                    args: event.arguments,
+                    error: reason,
+                });
                 break;
             }
 
@@ -314,16 +309,16 @@ class ChatInterface {
                 exec.id = event.id;
                 activeToolExecs[event.id] = exec;
 
-                // Show MCP tool execution in pipeline (skip internal router/worker pseudo-calls)
-                if (this.currentPipeline && event.server !== 'router' && event.server !== 'worker') {
-                    this._updatePipelineStage(this.currentPipeline, {
-                        stage: `mcp__${event.id}`,
+                // Skip the internal router/worker pseudo-calls
+                if (event.server !== 'router' && event.server !== 'worker') {
+                    this._recordStep(assistantMsg, event.id, {
+                        kind: 'tool',
                         status: 'running',
-                        _is_mcp_call: true,
-                        _tool_name: event.tool,
-                        _server: event.server,
-                        _args: event.arguments,
-                        _approval: event.approval,
+                        server: event.server,
+                        tool: event.tool,
+                        args: event.arguments,
+                        approval: event.approval,
+                        startedAt: Date.now(),
                     });
                 }
                 break;
@@ -337,14 +332,13 @@ class ChatInterface {
                 const exec = activeToolExecs[event.id];
                 if (exec) {
                     appState.completeToolExecution(exec.id, event.result);
-                    if (this.currentPipeline && event.server !== 'router' && event.server !== 'worker') {
-                        this._updatePipelineStage(this.currentPipeline, {
-                            stage: `mcp__${event.id}`,
-                            status: 'completed',
-                            _is_mcp_call: true,
-                            _result: event.result,
-                        });
-                    }
+                }
+                if (event.server !== 'router' && event.server !== 'worker') {
+                    this._recordStep(assistantMsg, event.id, {
+                        status: 'completed',
+                        result: event.result,
+                        endedAt: Date.now(),
+                    });
                 }
                 break;
             }
@@ -353,18 +347,16 @@ class ChatInterface {
                 const exec = activeToolExecs[event.id];
                 if (exec) {
                     appState.failToolExecution(exec.id, event.error);
-                    if (this.currentPipeline && event.server !== 'router' && event.server !== 'worker') {
-                        this._updatePipelineStage(this.currentPipeline, {
-                            stage: `mcp__${event.id}`,
-                            status: 'failed',
-                            _is_mcp_call: true,
-                            _error: event.error,
-                        });
-                    }
-                    // Hard 12: If router explicitly failed, mark remaining stages skipped
-                    if (event.server === 'router') {
-                        this._markRemainingSkipped(this.currentPipeline, ['tool_search', 'tool_selection', 'worker']);
-                    }
+                }
+                if (event.server !== 'router' && event.server !== 'worker') {
+                    this._recordStep(assistantMsg, event.id, {
+                        kind: 'tool',
+                        status: 'failed',
+                        server: event.server,
+                        tool: event.tool,
+                        error: event.error,
+                        endedAt: Date.now(),
+                    });
                 }
                 break;
             }
@@ -373,20 +365,16 @@ class ChatInterface {
                 assistantMsg.content = assistantMsg.content
                     ? assistantMsg.content + `\n\n⚠️ ${event.error}`
                     : `⚠️ Error: ${event.error}`;
+                this._settleSteps(assistantMsg, 'failed', event.error);
                 this.renderConversation();
-                // Hard 12: On any request_error, ensure pipeline shows the failure state
-                if (this.currentPipeline) {
-                    this._markPipelineErrored(this.currentPipeline, event.error);
-                }
                 break;
 
             case 'request_complete':
                 if (event.cancelled && !assistantMsg.content) {
                     assistantMsg.content = 'Stopped.';
                 }
+                this._settleSteps(assistantMsg, event.cancelled ? 'stopped' : 'completed');
                 this.renderConversation();
-                // Hard 11: Pin the pipeline permanently after completion — don't auto-dismiss
-                this.currentPipeline = null;
                 break;
         }
     }
@@ -468,6 +456,18 @@ class ChatInterface {
         const args = event.arguments && Object.keys(event.arguments).length
             ? JSON.stringify(event.arguments, null, 2)
             : null;
+        const outside = Array.isArray(event.outside_workspace) ? event.outside_workspace : [];
+        const workspaceName = String(event.workspace || '').split(/[\\/]+/).filter(Boolean).pop() || 'your workspace';
+        const title = outside.length
+            ? 'Allow Jarvis outside your workspace?'
+            : 'Allow Jarvis to run this tool?';
+        const outsideNote = outside.length
+            ? `<div class="approval-outside">
+                   <span>This reaches outside <strong>${this._esc(workspaceName)}</strong>:</span>
+                   ${outside.map((p) => `<code>${this._esc(p)}</code>`).join('')}
+                   <span class="approval-outside-hint">Approving allows this one call only.</span>
+               </div>`
+            : '';
         const card = document.createElement('div');
         card.className = 'approval-card';
         card.tabIndex = -1;
@@ -477,13 +477,14 @@ class ChatInterface {
         card.innerHTML = `
             <div class="approval-header">
                 <span class="approval-icon" aria-hidden="true">⚠</span>
-                <span class="approval-title" id="approval-title">Allow Jarvis to run this tool?</span>
+                <span class="approval-title" id="approval-title">${title}</span>
                 <span class="approval-countdown" aria-live="off"></span>
             </div>
             <div class="approval-tool" id="approval-tool">
                 <span class="approval-server">${this._esc(event.server || 'unknown')}</span>
                 <code class="approval-tool-name">${this._esc(event.tool || '')}</code>
             </div>
+            ${outsideNote}
             ${args
                 ? `<pre class="approval-args">${this._esc(args)}</pre>`
                 : '<div class="approval-no-args">No arguments</div>'}
@@ -573,270 +574,223 @@ class ChatInterface {
     }
 
     // =========================================================================
-    // Pipeline Widget — created once per request, mutated in-place via stage map
-    // Hard 11: All updates go directly to the live DOM node via stored refs.
-    //          renderConversation() re-inserts the node from memory, not innerHTML.
+    // Tool activity: a compact, collapsible card above the reply it belongs to.
+    // Steps are stored on the message, so the card survives every re-render and
+    // stays with its reply when later messages arrive.
     // =========================================================================
 
-    _createPipelineWidget() {
-        const id = 'pipeline-' + Date.now();
-        const wrapper = document.createElement('div');
-        wrapper.className = 'message pipeline-message';
-        wrapper.id = id;
-        wrapper.innerHTML = `
-            <div class="message-avatar pipeline-avatar">⚙</div>
-            <div class="message-content pipeline-content">
-                <div class="pipeline-container">
-                    <div class="pipeline-header">
-                        <span>Execution Pipeline</span>
-                        <span class="pipeline-mode-badge" id="${id}-mode"></span>
-                    </div>
-                    <div class="pipeline-stages" id="${id}-stages"></div>
-                </div>
+    _recordStep(message, id, patch) {
+        if (!message.activity) {
+            message.activity = { key: `act-${Date.now()}`, open: false, steps: [] };
+        }
+        let step = message.activity.steps.find((s) => s.id === id);
+        if (!step) {
+            step = { id, kind: 'tool', open: false };
+            message.activity.steps.push(step);
+        }
+        Object.assign(step, patch);
+        this._refreshActivity(message);
+    }
+
+    // When the request ends, nothing can still be running or waiting.
+    _settleSteps(message, outcome, error) {
+        const steps = message.activity?.steps || [];
+        steps.forEach((step) => {
+            if (step.status === 'running' || step.status === 'awaiting' || step.status === 'pending') {
+                step.status = outcome === 'completed' ? 'completed' : outcome;
+                if (error && outcome === 'failed') step.error = step.error || error;
+                step.endedAt = step.endedAt || Date.now();
+            }
+        });
+    }
+
+    // Header model names, when the backend reports them through pipeline stages.
+    _showStageModel(event) {
+        const el = document.getElementById('header-model-info');
+        if (!el || !event.model) return;
+        if (event.stage === 'router') el.dataset.routerModel = event.model;
+        if (event.stage === 'worker') el.dataset.workerModel = event.model;
+        if (el.dataset.routerModel || el.dataset.workerModel) {
+            el.textContent = `Router: ${el.dataset.routerModel || '—'} · Worker: ${el.dataset.workerModel || '—'}`;
+        }
+    }
+
+    _refreshActivity(message) {
+        const key = message.activity?.key;
+        const node = key && this.conversationContainer.querySelector(`[data-activity="${key}"]`);
+        if (!node) {
+            this.renderConversation();
+            return;
+        }
+        const keepBottom = this._isNearBottom();
+        node.outerHTML = this._renderActivity(message);
+        if (keepBottom) this._scrollToBottom();
+    }
+
+    _setupActivityToggles() {
+        // One delegated listener: the conversation is redrawn often, the container is not.
+        this.conversationContainer.addEventListener('click', (event) => {
+            const toggle = event.target.closest('[data-activity-toggle], [data-step-toggle]');
+            if (!toggle) return;
+            const card = toggle.closest('[data-activity]');
+            const message = appState.getMessages().find((m) => m.activity?.key === card?.dataset.activity);
+            if (!message) return;
+            if (toggle.hasAttribute('data-activity-toggle')) {
+                message.activity.open = !message.activity.open;
+            } else {
+                const step = message.activity.steps.find((s) => String(s.id) === toggle.dataset.stepToggle);
+                if (step) step.open = !step.open;
+            }
+            card.outerHTML = this._renderActivity(message);
+            const again = this.conversationContainer.querySelector(
+                toggle.hasAttribute('data-activity-toggle')
+                    ? `[data-activity="${message.activity.key}"] [data-activity-toggle]`
+                    : `[data-activity="${message.activity.key}"] [data-step-toggle="${CSS.escape(toggle.dataset.stepToggle)}"]`
+            );
+            again?.focus({ preventScroll: true });
+        });
+    }
+
+    _serverName(serverId) {
+        const server = appState.mcpServers.find((s) => s.id === serverId);
+        return server?.name || serverId || '';
+    }
+
+    _toolLabel(step) {
+        if (step.kind === 'stage') {
+            const names = { planner: 'Planner', router: 'Router', tool_search: 'Tool discovery', tool_selection: 'Tool selection', worker: 'Worker' };
+            return names[step.id] || String(step.id).replace(/_/g, ' ');
+        }
+        const name = String(step.tool || 'tool').replace(/[_-]+/g, ' ').trim();
+        return name.charAt(0).toUpperCase() + name.slice(1);
+    }
+
+    _duration(step) {
+        if (!step.startedAt || !step.endedAt) return '';
+        const ms = step.endedAt - step.startedAt;
+        return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+    }
+
+    _activitySummary(tools) {
+        const count = (status) => tools.filter((t) => t.status === status).length;
+        const awaiting = tools.find((t) => t.status === 'awaiting');
+        if (awaiting) {
+            return { tone: 'awaiting', iconName: 'clock', text: `Waiting for your approval · ${this._toolLabel(awaiting)}` };
+        }
+        const running = [...tools].reverse().find((t) => t.status === 'running');
+        if (running) {
+            return { tone: 'running', iconName: null, text: `Running ${this._toolLabel(running)}…` };
+        }
+        const failed = count('failed');
+        const denied = count('denied');
+        const stopped = count('stopped');
+        // A denied call never ran, so it is not "used".
+        const ran = tools.length - denied;
+        const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+        const parts = [];
+        if (ran) parts.push(`Used ${plural(ran, 'tool')}`);
+        if (failed) parts.push(`${failed} failed`);
+        if (denied) parts.push(ran ? `${denied} denied` : `Denied ${plural(denied, 'tool call')}`);
+        if (stopped) parts.push(`${stopped} stopped`);
+        let tone = 'done';
+        let iconName = 'check';
+        if (failed) { tone = 'failed'; iconName = 'alert'; }
+        else if (denied || stopped) { tone = 'denied'; iconName = denied === tools.length ? 'x' : 'alert'; }
+        return { tone, iconName, text: parts.join(' · ') };
+    }
+
+    _renderActivity(message) {
+        const activity = message.activity;
+        const steps = activity?.steps || [];
+        if (!steps.length) return '';
+        const tools = steps.filter((s) => s.kind === 'tool');
+        const summary = tools.length
+            ? this._activitySummary(tools)
+            : { tone: 'running', iconName: null, text: 'Working…' };
+
+        // A few server icons hint at what was used without opening the card.
+        const servers = [...new Set(tools.map((t) => t.server).filter(Boolean))].slice(0, 3);
+        const serverIcons = servers
+            .map((id) => `<span class="activity-server" title="${this._esc(this._serverName(id))}">${serverIcon(id)}</span>`)
+            .join('');
+        const lead = summary.iconName
+            ? `<span class="activity-lead">${icon(summary.iconName)}</span>`
+            : '<span class="activity-lead"><span class="activity-spinner"></span></span>';
+
+        const list = activity.open
+            ? `<div class="activity-steps">${steps.map((step) => this._renderStep(step)).join('')}</div>`
+            : '';
+
+        return `
+            <div class="tool-activity tone-${summary.tone}${activity.open ? ' open' : ''}" data-activity="${activity.key}">
+                <button type="button" class="activity-toggle" data-activity-toggle aria-expanded="${activity.open}">
+                    ${lead}
+                    <span class="activity-text">${this._esc(summary.text)}</span>
+                    <span class="activity-servers">${serverIcons}</span>
+                    <span class="activity-caret">${icon('chevron')}</span>
+                </button>
+                ${list}
             </div>
         `;
+    }
 
-        this.conversationContainer.appendChild(wrapper);
-        this._scrollToBottom();
+    _renderStep(step) {
+        const statusText = {
+            running: 'Running',
+            awaiting: 'Needs approval',
+            completed: 'Done',
+            failed: 'Failed',
+            denied: step.error || 'Denied',
+            stopped: 'Stopped',
+            skipped: 'Skipped',
+            pending: 'Pending',
+        }[step.status] || step.status || '';
+        const duration = this._duration(step);
+        const lead = step.kind === 'tool' ? serverIcon(step.server) : icon('sparkle');
+        const server = step.kind === 'tool'
+            ? `<span class="step-server">${this._esc(this._serverName(step.server))}</span>`
+            : '';
+        const body = step.open ? `<div class="step-body">${this._renderStepDetails(step)}</div>` : '';
 
-        // Set planning mode badge
-        const modeEl = wrapper.querySelector(`#${id}-mode`);
-        const mode = document.getElementById('planning-mode-select')?.value || 'AUTO';
-        if (modeEl) {
-            modeEl.textContent = `Planning: ${mode}`;
-            modeEl.dataset.mode = mode;
-        }
+        return `
+            <div class="activity-step status-${this._esc(step.status || 'pending')}${step.open ? ' open' : ''}">
+                <button type="button" class="step-head" data-step-toggle="${this._esc(step.id)}" aria-expanded="${Boolean(step.open)}">
+                    <span class="step-icon">${lead}</span>
+                    <span class="step-name">${this._esc(this._toolLabel(step))}</span>
+                    ${server}
+                    <span class="step-status"><span class="step-dot"></span>${this._esc(statusText)}${duration ? ` · ${duration}` : ''}</span>
+                    <span class="step-caret">${icon('chevron')}</span>
+                </button>
+                ${body}
+            </div>
+        `;
+    }
 
-        return {
-            id,
-            node: wrapper,
-            stagesContainer: wrapper.querySelector(`#${id}-stages`),
-            // Hard 13: stages map stores full data, not just DOM references
-            stages: {},   // stageName → { node, iconEl, statusEl, detailsEl, data }
+    _renderStepDetails(step) {
+        const rows = [];
+        const pre = (value) => {
+            const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+            const cut = text.length > 1500 ? `${text.slice(0, 1500)}\n… (${text.length - 1500} more characters)` : text;
+            return `<pre class="step-pre">${this._esc(cut)}</pre>`;
         };
-    }
 
-    _updatePipelineStage(pipeline, event) {
-        if (!pipeline || !pipeline.stagesContainer) return;
-
-        const { stage, status } = event;
-        let stageEntry = pipeline.stages[stage];
-
-        if (!stageEntry) {
-            // Create stage row
-            const stageNode = document.createElement('div');
-            stageNode.className = 'pipeline-stage';
-            stageNode.id = `${pipeline.id}-stage-${CSS.escape(stage)}`;
-
-            // Determine human-readable label
-            const label = this._stageLabel(stage, event);
-
-            stageNode.innerHTML = `
-                <div class="stage-icon pending">●</div>
-                <div class="stage-content">
-                    <div class="stage-title">
-                        <span class="stage-label">${label}</span>
-                        <span class="stage-status-text"></span>
-                    </div>
-                    <div class="stage-details"></div>
-                </div>
-            `;
-
-            // Toggle details on click
-            const titleEl = stageNode.querySelector('.stage-title');
-            const detailsEl = stageNode.querySelector('.stage-details');
-            titleEl.addEventListener('click', () => detailsEl.classList.toggle('expanded'));
-
-            pipeline.stagesContainer.appendChild(stageNode);
-
-            stageEntry = {
-                node: stageNode,
-                iconEl: stageNode.querySelector('.stage-icon'),
-                statusEl: stageNode.querySelector('.stage-status-text'),
-                labelEl: stageNode.querySelector('.stage-label'),
-                detailsEl,
-                // Hard 13: store raw data payload — safe reference even after DOM mutations
-                data: {},
-            };
-            pipeline.stages[stage] = stageEntry;
+        if (step.kind === 'tool') {
+            rows.push(`<div class="step-meta"><span>Tool</span><code>${this._esc(`${step.server}__${step.tool}`)}</code></div>`);
+            const approval = { auto: 'Ran automatically (Auto mode)', approved: 'Approved by you' }[step.approval];
+            if (approval) rows.push(`<div class="step-meta"><span>Approval</span>${approval}</div>`);
+            if (step.args && Object.keys(step.args).length) rows.push(`<div class="step-label">Arguments</div>${pre(step.args)}`);
+            else rows.push('<div class="step-meta"><span>Arguments</span>none</div>');
+            if (step.result !== undefined) rows.push(`<div class="step-label">Result</div>${pre(step.result)}`);
+            if (step.error) rows.push(`<div class="step-error">${icon('alert')}<span>${this._esc(step.error)}</span></div>`);
+        } else {
+            if (step.model) rows.push(`<div class="step-meta"><span>Model</span>${this._esc(step.model)}</div>`);
+            const decision = step.decision || step.result;
+            if (decision) rows.push(pre(decision));
+            if (step.tools?.length) rows.push(`<div class="step-label">Selected</div>${pre(step.tools.join('\n'))}`);
+            if (step.error) rows.push(`<div class="step-error">${icon('alert')}<span>${this._esc(step.error)}</span></div>`);
+            if (!rows.length) rows.push('<div class="step-meta">No details.</div>');
         }
-
-        // Update icon & status
-        const icons = { running: '●', completed: '✓', failed: '⚠', skipped: '○', pending: '●', awaiting: '?', denied: '✕' };
-        const statusText = { awaiting: 'awaiting approval' };
-        stageEntry.iconEl.textContent = icons[status] || '●';
-        stageEntry.iconEl.className = `stage-icon ${status}`;
-        stageEntry.statusEl.textContent = statusText[status] || status;
-
-        // Merge new data into stored data
-        Object.assign(stageEntry.data, event);
-
-        // Rebuild details HTML from stored data (Hard 13: uses server-provided data only)
-        this._renderStageDetails(stage, stageEntry);
-
-        // Hard 14: Update header model info when worker starts
-        if (stage === 'worker' && event.model) {
-            const el = document.getElementById('header-model-info');
-            if (el) {
-                // Keep both router and worker models visible
-                const current = el.dataset.routerModel || '';
-                el.textContent = `Router: ${current} · Worker: ${event.model}`;
-                el.dataset.workerModel = event.model;
-            }
-        }
-        if (stage === 'router' && event.model) {
-            const el = document.getElementById('header-model-info');
-            if (el) {
-                el.dataset.routerModel = event.model;
-                const worker = el.dataset.workerModel || '—';
-                el.textContent = `Router: ${event.model} · Worker: ${worker}`;
-            }
-        }
-
-        this._scrollToBottom();
-    }
-
-    _stageLabel(stage, event) {
-        // Hard 15: Only label/display logic here, no decision logic
-        if (stage === 'planner') return 'Planner';
-        if (stage === 'router') return 'Router';
-        if (stage === 'tool_search') return 'Tool Discovery';
-        if (stage === 'tool_selection') return 'Tool Selection';
-        if (stage === 'worker') return 'Worker';
-        if (stage.startsWith('mcp__')) return `MCP: ${event._tool_name || stage.replace('mcp__', '')}`;
-        return stage.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-    }
-
-    _renderStageDetails(stage, stageEntry) {
-        const d = stageEntry.data;
-        let html = '';
-
-        // Hard 14: Always display model if provided by backend
-        if (d.model) {
-            html += `<div class="detail-row"><span class="detail-key">Model</span><span class="detail-val">${this._esc(d.model)}</span></div>`;
-        }
-
-        if (stage === 'planner') {
-            if (d.mode) {
-                html += `<div class="detail-row"><span class="detail-key">Mode</span><span class="detail-val">${this._esc(d.mode)}</span></div>`;
-            }
-            if (d.result) {
-                html += `<div class="detail-row"><span class="detail-key">Goal</span><span class="detail-val">${this._esc(d.result.goal || '')}</span></div>`;
-                if (d.result.complexity) {
-                    html += `<div class="detail-row"><span class="detail-key">Complexity</span><span class="detail-val">${this._esc(d.result.complexity)}</span></div>`;
-                }
-                if (d.result.steps?.length) {
-                    html += `<div class="detail-section-title">Steps</div>`;
-                    html += d.result.steps.map((s, i) => `<div class="detail-step">${i + 1}. ${this._esc(s)}</div>`).join('');
-                }
-                if (d.result.capabilities?.length) {
-                    html += `<div class="detail-row"><span class="detail-key">Capabilities</span><span class="detail-val">${d.result.capabilities.map(c => `<span class="pill">${this._esc(c)}</span>`).join(' ')}</span></div>`;
-                }
-            }
-            if (d.error) html += `<div class="detail-error">⚠ ${this._esc(d.error)}</div>`;
-        }
-
-        else if (stage === 'router') {
-            if (d.decision) {
-                html += `<div class="detail-row"><span class="detail-key">Task</span><span class="detail-val">${this._esc(d.decision.task_type || '—')}</span></div>`;
-                html += `<div class="detail-row"><span class="detail-key">Action</span><span class="detail-val">${this._esc(d.decision.action || '—')}</span></div>`;
-                if (d.decision.capabilities?.length) {
-                    html += `<div class="detail-row"><span class="detail-key">Capabilities</span><span class="detail-val">${d.decision.capabilities.map(c => `<span class="pill">${this._esc(c)}</span>`).join(' ')}</span></div>`;
-                }
-                if (d.decision.reason) {
-                    html += `<div class="detail-row"><span class="detail-key">Reason</span><span class="detail-val">${this._esc(d.decision.reason)}</span></div>`;
-                }
-            }
-            if (d.status === 'failed') {
-                html += `<div class="detail-warn">⚠ Fallback single-agent mode activated</div>`;
-            }
-        }
-
-        else if (stage === 'tool_search') {
-            if (d.count !== undefined) {
-                html += `<div class="detail-row"><span class="detail-key">Candidates found</span><span class="detail-val">${d.count}</span></div>`;
-                if (d.count === 0) {
-                    html += `<div class="detail-warn">No semantic matches — using full capability set</div>`;
-                }
-            }
-        }
-
-        else if (stage === 'tool_selection') {
-            // Hard 13: tools list comes directly from snapshot.tool_names — no frontend filtering
-            if (d.tools?.length) {
-                html += `<div class="detail-section-title">Selected (${d.tools.length})</div>`;
-                html += d.tools.map(t => `<div class="detail-tool-row">✓ <code>${this._esc(t)}</code></div>`).join('');
-            } else if (d.status === 'completed') {
-                html += `<div class="detail-warn">⚠ Fallback used — full capability tools passed to Worker</div>`;
-            }
-        }
-
-        else if (stage === 'worker') {
-            if (d.status === 'running') {
-                html += `<div class="detail-row"><span class="detail-key">Status</span><span class="detail-val">Running…</span></div>`;
-            } else if (d.status === 'completed') {
-                html += `<div class="detail-row"><span class="detail-key">Status</span><span class="detail-val">Completed</span></div>`;
-            } else if (d.status === 'skipped') {
-                html += `<div class="detail-row"><span class="detail-key">Status</span><span class="detail-val">Skipped (direct response)</span></div>`;
-            }
-        }
-
-        // MCP tool calls
-        else if (stage.startsWith('mcp__')) {
-            if (d._tool_name) {
-                stageEntry.labelEl.textContent = `MCP: ${d._tool_name}`;
-            }
-            const approvalLabel = { auto: 'Auto mode', approved: 'Approved by you' }[d._approval];
-            if (approvalLabel) {
-                html += `<div class="detail-row"><span class="detail-key">Approval</span><span class="detail-val">${approvalLabel}</span></div>`;
-            }
-            if (d._args && Object.keys(d._args).length > 0) {
-                html += `<div class="detail-section-title">Arguments</div>`;
-                html += `<pre class="detail-pre">${this._esc(JSON.stringify(d._args, null, 2))}</pre>`;
-            }
-            if (d._result !== undefined) {
-                const resultStr = typeof d._result === 'object'
-                    ? JSON.stringify(d._result, null, 2)
-                    : String(d._result);
-                // Truncate large results
-                const truncated = resultStr.length > 800 ? resultStr.slice(0, 800) + '\n… (truncated)' : resultStr;
-                html += `<div class="detail-section-title">Result</div>`;
-                html += `<pre class="detail-pre">${this._esc(truncated)}</pre>`;
-            }
-            if (d._error) {
-                html += `<div class="detail-error">⚠ ${this._esc(d._error)}</div>`;
-            }
-        }
-
-        stageEntry.detailsEl.innerHTML = html;
-    }
-
-    // Hard 12: Mark all listed stages as skipped (e.g. when Router fails → fallback)
-    _markRemainingSkipped(pipeline, stageNames) {
-        if (!pipeline) return;
-        for (const s of stageNames) {
-            if (!pipeline.stages[s]) {
-                this._updatePipelineStage(pipeline, { stage: s, status: 'skipped' });
-            }
-        }
-    }
-
-    // Hard 12: On fatal request_error, mark any in-progress stages failed
-    _markPipelineErrored(pipeline, errorMsg) {
-        if (!pipeline) return;
-        for (const [name, entry] of Object.entries(pipeline.stages)) {
-            if (entry.iconEl.className.includes('running') || entry.iconEl.className.includes('pending')) {
-                entry.iconEl.textContent = '⚠';
-                entry.iconEl.className = 'stage-icon failed';
-                entry.statusEl.textContent = 'failed';
-                if (errorMsg) {
-                    const errDiv = document.createElement('div');
-                    errDiv.className = 'detail-error';
-                    errDiv.textContent = `⚠ ${errorMsg}`;
-                    entry.detailsEl.appendChild(errDiv);
-                }
-            }
-        }
+        return rows.join('');
     }
 
     _esc(str) {
@@ -847,9 +801,20 @@ class ChatInterface {
             .replace(/"/g, '&quot;');
     }
 
+    // The scrolling element is the conversation's parent.
+    get _scroller() {
+        return this.conversationContainer.parentElement || this.conversationContainer;
+    }
+
+    _isNearBottom() {
+        const el = this._scroller;
+        return el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+    }
+
     _scrollToBottom() {
         setTimeout(() => {
-            this.conversationContainer.scrollTop = this.conversationContainer.scrollHeight;
+            const el = this._scroller;
+            el.scrollTop = el.scrollHeight;
         }, 0);
     }
 
@@ -861,86 +826,92 @@ class ChatInterface {
 
     renderConversation() {
         const messages = appState.getMessages();
-        const isEmpty = messages.length === 0;
+        const keepBottom = this._isNearBottom();
 
-        // Detach pipeline node before wiping innerHTML (preserve stage references)
-        const pipelineNode = this.currentPipeline ? this.currentPipeline.node : null;
-        if (pipelineNode && pipelineNode.parentNode) {
-            pipelineNode.parentNode.removeChild(pipelineNode);
-        }
-
-        if (isEmpty) {
-            this.conversationContainer.innerHTML = `
-                <div class="empty-state">
-                    <div class="empty-state-icon">
-                        <svg viewBox="0 0 60 60">
-                            <circle cx="30" cy="30" r="28" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.3"/>
-                            <circle cx="30" cy="30" r="18" fill="none" stroke="currentColor" stroke-width="1" opacity="0.2"/>
-                            <circle cx="30" cy="30" r="8" fill="currentColor" opacity="0.15"/>
-                        </svg>
-                    </div>
-                    <h2>Welcome to Jarvis</h2>
-                    <p>Your personal AI assistant, powered by advanced tools and reasoning.</p>
-                    <div class="suggestion-cards">
-                        <button class="suggestion-card" data-suggestion="research">
-                            <span class="suggestion-icon">🔍</span>
-                            <span class="suggestion-text">Research something</span>
-                        </button>
-                        <button class="suggestion-card" data-suggestion="compare">
-                            <span class="suggestion-icon">⚖️</span>
-                            <span class="suggestion-text">Compare products</span>
-                        </button>
-                        <button class="suggestion-card" data-suggestion="files">
-                            <span class="suggestion-icon">📁</span>
-                            <span class="suggestion-text">Manage my files</span>
-                        </button>
-                        <button class="suggestion-card" data-suggestion="message">
-                            <span class="suggestion-icon">💬</span>
-                            <span class="suggestion-text">Send a message</span>
-                        </button>
-                    </div>
-                </div>
-            `;
+        if (messages.length === 0) {
+            this.conversationContainer.innerHTML = this._renderEmptyState();
             this.setupSuggestionListeners();
             return;
         }
 
-        // Render all messages
+        const last = messages[messages.length - 1];
         this.conversationContainer.innerHTML = messages
-            .map((msg) => this.createMessageElement(msg))
+            .map((msg) => this.createMessageElement(msg, msg === last))
             .join('');
 
-        // Re-insert live pipeline node before the last assistant message
-        if (pipelineNode) {
-            const assistantEls = this.conversationContainer.querySelectorAll('.message.assistant');
-            if (assistantEls.length > 0) {
-                const last = assistantEls[assistantEls.length - 1];
-                last.parentNode.insertBefore(pipelineNode, last);
-            } else {
-                this.conversationContainer.appendChild(pipelineNode);
-            }
-        }
-
-        this._scrollToBottom();
+        if (keepBottom) this._scrollToBottom();
     }
 
-    createMessageElement(message) {
+    _renderEmptyState() {
+        const hour = new Date().getHours();
+        const greeting = hour < 5 ? 'Working late' : hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+        const suggestions = [
+            ['research', 'search', 'Research something', 'Find and summarise what is new'],
+            ['compare', 'scale', 'Compare products', 'Specs, prices and trade-offs'],
+            ['files', 'folder', 'Manage my files', 'Find, read and organise files'],
+            ['message', 'message', 'Send a message', 'Draft and send on WhatsApp'],
+        ];
+        return `
+            <div class="empty-state">
+                <div class="empty-state-mark">
+                    <svg viewBox="0 0 40 40" aria-hidden="true">
+                        <circle cx="20" cy="20" r="17" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.3"/>
+                        <circle cx="20" cy="20" r="11" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.6"/>
+                        <circle cx="20" cy="20" r="5" fill="currentColor"/>
+                    </svg>
+                </div>
+                <h2>${greeting}</h2>
+                <p>What can I help you with today?</p>
+                <div class="suggestion-cards">
+                    ${suggestions.map(([key, iconName, title, hint]) => `
+                        <button type="button" class="suggestion-card" data-suggestion="${key}">
+                            <span class="suggestion-icon">${icon(iconName)}</span>
+                            <span class="suggestion-copy">
+                                <span class="suggestion-text">${title}</span>
+                                <span class="suggestion-hint">${hint}</span>
+                            </span>
+                        </button>`).join('')}
+                </div>
+            </div>
+        `;
+    }
+
+    createMessageElement(message, isLast = false) {
         const isUser = message.role === 'user';
-        const avatar = isUser ? 'You' : 'J';
         const time = this.formatTime(message.timestamp);
-        const formattedContent = this.formatContent(message.content);
         this.seenMessages ??= new Set();
         const enter = this.seenMessages.has(message) ? '' : ' enter';
         this.seenMessages.add(message);
 
-        return `
-            <div class="message ${message.role}${enter}">
-                <div class="message-avatar">${avatar}</div>
-                <div class="message-content">
-                    <div class="message-bubble">
-                        <div class="message-text">${formattedContent}</div>
+        if (isUser) {
+            return `
+                <div class="message user${enter}">
+                    <div class="message-content">
+                        <div class="message-bubble">
+                            <div class="message-text">${this.formatContent(message.content)}</div>
+                        </div>
+                        <div class="message-time">${time}</div>
                     </div>
-                    <div class="message-time">${time}</div>
+                </div>
+            `;
+        }
+
+        const thinking = !message.content && isLast && appState.isStreaming;
+        const text = message.content
+            ? `<div class="message-bubble"><div class="message-text">${this.formatContent(message.content)}</div></div>`
+            : thinking
+                ? '<div class="typing" aria-label="Jarvis is thinking"><span></span><span></span><span></span></div>'
+                : '';
+
+        return `
+            <div class="message assistant${enter}">
+                <div class="message-avatar" aria-hidden="true">
+                    <svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="11" fill="none" stroke="currentColor" stroke-width="3" opacity="0.55"/><circle cx="20" cy="20" r="5" fill="currentColor"/></svg>
+                </div>
+                <div class="message-content">
+                    ${this._renderActivity(message)}
+                    ${text}
+                    ${message.content ? `<div class="message-time">${time}</div>` : ''}
                 </div>
             </div>
         `;
@@ -984,6 +955,8 @@ class ChatInterface {
     }
 
     onStreamingStateChanged() {
+        // The "thinking" dots depend on whether a reply is still streaming.
+        if (!appState.isStreaming) this.renderConversation();
         this.clearChatBtn.disabled = appState.isStreaming;
         if (appState.isStreaming) {
             this.sendBtn.disabled = true;

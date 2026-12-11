@@ -12,6 +12,7 @@ Hard Task additions:
   - get_usage_for_period(): arbitrary date-range query
 """
 
+import json
 import sqlite3
 import time
 import logging
@@ -19,12 +20,42 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 
+from app.security.policy import redact_mapping
 from config.bookkeeping_settings import BOOKKEEPING_DB_PATH, PROVIDER_QUOTAS
 
 logger = logging.getLogger("jarvis.bookkeeping")
 
 # Default billing period length (days) used by auto-advancement
 DEFAULT_PERIOD_DAYS = 30
+
+# What can happen to a tool call the model asks for:
+#   succeeded  it ran and the tool reported success
+#   rejected   it never ran: the user denied it, did not answer in time, or pressed Stop
+#   failed     it was attempted and went wrong: bad arguments, tool error, crash, timeout
+#   blocked    the model asked for a tool it was not given for this task
+TOOL_CALL_OUTCOMES = ("succeeded", "rejected", "failed", "blocked")
+MAX_STORED_ARGUMENT_CHARS = 4000
+MAX_STORED_DETAIL_CHARS = 1000
+
+
+def _arguments_json(arguments: Any) -> Optional[str]:
+    if arguments is None:
+        return None
+    if isinstance(arguments, dict):
+        arguments = redact_mapping(arguments)
+    try:
+        return json.dumps(arguments, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return repr(arguments)
+
+
+def _shorten(text: Optional[str], limit: int) -> Optional[str]:
+    if text is None:
+        return None
+    text = str(text)
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}… [{len(text) - limit} more characters not stored]"
 
 
 class BookkeepingService:
@@ -33,9 +64,11 @@ class BookkeepingService:
     """
 
     def __init__(self, db_path: Path = BOOKKEEPING_DB_PATH):
+        # Nothing is opened here. The singleton below is created on import, and
+        # tests point db_path elsewhere first: opening now would create or
+        # migrate the real database from a test run.
         self.db_path = Path(db_path)
-        self._ensure_db_dir()
-        self.init_db()
+        self._initialized_path: Optional[Path] = None
 
     def _ensure_db_dir(self) -> None:
         try:
@@ -43,15 +76,23 @@ class BookkeepingService:
         except Exception as e:
             logger.error(f"[BOOKKEEPING] Failed to create database directory: {e}")
 
-    def _get_connection(self) -> sqlite3.Connection:
+    def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         return conn
 
+    def _get_connection(self) -> sqlite3.Connection:
+        """Open the database, creating or upgrading its tables on first use."""
+        if self._initialized_path != self.db_path:
+            self.init_db()
+        return self._connect()
+
     def init_db(self) -> None:
         """Initialize database schema and seed default provider quota configurations."""
+        self._initialized_path = self.db_path
+        self._ensure_db_dir()
         try:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
 
                 # Table 1: LLM Usage Log
@@ -98,6 +139,28 @@ class BookkeepingService:
                         updated_at TEXT NOT NULL
                     );
                 """)
+
+                # Table 4: Tool calls the model asked for, whatever happened to them.
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS tool_calls (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        timestamp TEXT NOT NULL,
+                        call_id TEXT NOT NULL,
+                        conversation_id TEXT,
+                        agent TEXT,
+                        server TEXT,
+                        tool TEXT NOT NULL,
+                        arguments TEXT,
+                        approval TEXT,
+                        outcome TEXT NOT NULL,
+                        error_type TEXT,
+                        detail TEXT,
+                        result_chars INTEGER,
+                        wait_ms INTEGER,
+                        duration_ms INTEGER
+                    );
+                """)
+                cursor.execute("CREATE INDEX IF NOT EXISTS idx_tool_calls_time ON tool_calls(timestamp);")
 
                 # Add the one-time pre-bookkeeping usage offset to existing databases.
                 columns = {row["name"] for row in cursor.execute("PRAGMA table_info(provider_quotas)")}
@@ -252,6 +315,90 @@ class BookkeepingService:
             logger.info(f"[BOOKKEEPING] Provider usage recorded: {provider} ({operation})")
         except Exception as e:
             logger.error(f"[BOOKKEEPING] Failed to record provider usage: {e}")
+
+    def record_tool_call(
+        self,
+        call_id: str,
+        tool: str,
+        outcome: str,
+        server: Optional[str] = None,
+        agent: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        arguments: Any = None,
+        approval: Optional[str] = None,
+        error_type: Optional[str] = None,
+        detail: Optional[str] = None,
+        result_chars: Optional[int] = None,
+        wait_ms: Optional[int] = None,
+        duration_ms: Optional[int] = None,
+    ) -> None:
+        """Record one tool call the model asked for: run, rejected, blocked or failed.
+
+        Arguments and detail are stored shortened, and credential-like argument
+        values are redacted, so one huge or junk result cannot bloat the log.
+        """
+        if outcome not in TOOL_CALL_OUTCOMES:
+            logger.error(f"[BOOKKEEPING] Unknown tool call outcome '{outcome}' for {tool}")
+            return
+        try:
+            timestamp = datetime.now(timezone.utc).isoformat()
+            with self._get_connection() as conn:
+                conn.execute("""
+                    INSERT INTO tool_calls (
+                        timestamp, call_id, conversation_id, agent, server, tool, arguments,
+                        approval, outcome, error_type, detail, result_chars, wait_ms, duration_ms
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """, (
+                    timestamp, call_id, conversation_id, agent, server, tool,
+                    _shorten(_arguments_json(arguments), MAX_STORED_ARGUMENT_CHARS),
+                    approval, outcome, error_type,
+                    _shorten(detail, MAX_STORED_DETAIL_CHARS),
+                    result_chars, wait_ms, duration_ms,
+                ))
+                conn.commit()
+            logger.info(f"[BOOKKEEPING] Tool call recorded: {server}__{tool} {outcome}")
+        except Exception as e:
+            logger.error(f"[BOOKKEEPING] Failed to record tool call: {e}")
+
+    def get_tool_calls(self, outcome: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        """Recent tool calls, newest first, optionally only one outcome."""
+        try:
+            limit = max(1, min(int(limit), 500))
+            with self._get_connection() as conn:
+                columns = """id, timestamp, call_id, agent, server, tool, arguments, approval,
+                             outcome, error_type, detail, result_chars, wait_ms, duration_ms"""
+                if outcome:
+                    rows = conn.execute(
+                        f"SELECT {columns} FROM tool_calls WHERE outcome = ? ORDER BY id DESC LIMIT ?;",
+                        (outcome, limit),
+                    )
+                else:
+                    rows = conn.execute(f"SELECT {columns} FROM tool_calls ORDER BY id DESC LIMIT ?;", (limit,))
+                return [dict(r) for r in rows.fetchall()]
+        except Exception as e:
+            logger.error(f"[BOOKKEEPING] Failed to get tool calls: {e}")
+            return []
+
+    def get_tool_call_summary(self) -> Dict[str, Any]:
+        """Totals by outcome, plus per-tool counts so a tool that keeps failing stands out."""
+        try:
+            with self._get_connection() as conn:
+                totals = {outcome: 0 for outcome in TOOL_CALL_OUTCOMES}
+                for row in conn.execute("SELECT outcome, COUNT(*) AS n FROM tool_calls GROUP BY outcome;"):
+                    totals[row["outcome"]] = row["n"]
+                tools = [dict(r) for r in conn.execute("""
+                    SELECT server, tool, COUNT(*) AS calls,
+                           SUM(outcome = 'succeeded') AS succeeded,
+                           SUM(outcome = 'rejected') AS rejected,
+                           SUM(outcome = 'failed') AS failed,
+                           SUM(outcome = 'blocked') AS blocked,
+                           MAX(timestamp) AS last_called
+                    FROM tool_calls GROUP BY server, tool ORDER BY calls DESC;
+                """)]
+                return {"totals": totals, "tools": tools}
+        except Exception as e:
+            logger.error(f"[BOOKKEEPING] Failed to get tool call summary: {e}")
+            return {"totals": {outcome: 0 for outcome in TOOL_CALL_OUTCOMES}, "tools": []}
 
     # ---------------------------------------------------------------------------
     # Quota Management (Hard Task) — update at runtime without code changes
