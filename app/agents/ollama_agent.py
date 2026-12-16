@@ -34,6 +34,7 @@ from app.llm.config import provider_requires_api_key
 from app.tools import tool_registry
 from jarvismcp.retrieval.discovery import DiscoveryRequest, tool_discovery
 from jarvismcp.access.execution import ExecutionResult, ToolExecutionGateway
+from jarvismcp.access.switches import Switches
 from jarvismcp.catalog.models import ToolSnapshot
 from app.tools import selector
 from jarvismcp.retrieval.selector import with_companions
@@ -164,7 +165,7 @@ class JarvisAgent:
         if self.conversation[0].get("role") == "system":
             self.conversation[0]["content"] = SYSTEM_PROMPT
         self.failed_servers: dict[str, str] = {}
-        self._mcp_policy_path = Path(os.environ.get("JARVIS_MCP_POLICY", "data/mcp_policy.json"))
+        self._switches = Switches(os.environ.get("JARVIS_MCP_POLICY", "data/mcp_policy.json"))
         self.hub_host = JarvisHubHost(self, tool_registry)
         self.hub = None  # created by connect_servers
         self._cancel_requested = False  # set True to stop current generation
@@ -519,16 +520,14 @@ class JarvisAgent:
     # ------------------------------------------------------------------
 
     def _disabled_mcps(self) -> set[str]:
-        try:
-            return set(json.loads(self._mcp_policy_path.read_text(encoding="utf-8")).get("disabled", []))
-        except (OSError, ValueError, AttributeError, TypeError):
-            return set()
+        return self._switches.disabled(self._every_mcp())
+
+    def _every_mcp(self) -> set[str]:
+        added = [server["id"] for server in self.hub.servers()] if self.hub else []
+        return {*MCP_SERVERS, *self.sessions, *added}
 
     def _save_mcp_policy(self, server_name: str, enabled: bool) -> None:
-        disabled = self._disabled_mcps()
-        (disabled.discard if enabled else disabled.add)(server_name)
-        self._mcp_policy_path.parent.mkdir(parents=True, exist_ok=True)
-        self._mcp_policy_path.write_text(json.dumps({"disabled": sorted(disabled)}), encoding="utf-8")
+        self._switches.set(server_name, enabled, self._every_mcp())
 
     def set_mcp_enabled(self, server_name: str, enabled: bool, save: bool = True):
         """

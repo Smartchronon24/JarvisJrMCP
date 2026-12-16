@@ -116,9 +116,15 @@ async def _change(args: argparse.Namespace, store: ConfigStore) -> int:
             if hub.config_error:
                 raise SpecError(hub.config_error)
             report = hub.report
+        restarting = []
+        if args.command == "sync":
+            restarting = [name for name, step in report.items() if step["status"] == "ready"]
+            store.request_restart(restarting)
         for name, step in report.items():
             detail = step.get("error") or (f"{step['tools']} tools" if "tools" in step else "")
             print(f"{name}: {step['status']} {detail}".rstrip())
+        if restarting:
+            print("Running sessions restart these within a few seconds, so edited code takes effect.")
         return 0 if all(step["status"] == "ready" for step in report.values()) else 1
     finally:
         await hub.close()
@@ -143,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     add = commands.add_parser("add", parents=[common], help="add servers from pasted JSON, an address or a command")
     add.add_argument("--name")
     add.add_argument("text", nargs="*", help="leave out to paste (keeps keys out of shell history)")
-    commands.add_parser("sync", parents=[common], help="confirm servers edited by hand and test all of them")
+    commands.add_parser("sync", parents=[common], help="confirm edited servers, test all of them, and restart them in running sessions")
     remove = commands.add_parser("remove", parents=[common], help="forget a server")
     remove.add_argument("name")
     commands.add_parser("list", parents=[common], help="show the configured servers")

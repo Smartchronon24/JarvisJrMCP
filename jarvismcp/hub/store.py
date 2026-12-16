@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
+import uuid
 from pathlib import Path
 from typing import Iterable
 
+from jarvismcp.hub import files
 from jarvismcp.hub.spec import ServerSpec, SpecError, parse_spec
 
 
@@ -15,17 +16,52 @@ class ConfigStore:
 
     An entry added or edited by hand has no matching fingerprint, so it is never
     started until the user confirms it.
+
+    Two more files beside it let separate processes agree: the names that can't be
+    added, and which servers the running sessions have to restart.
     """
 
     def __init__(self, path: Path | str, *, reserved: Iterable[str] = ()) -> None:
         self.path = Path(path)
         self.approved_path = self.path.with_name(f"{self.path.stem}.approved.json")
-        self.reserved = frozenset(reserved)
+        self.reserved_path = self.path.with_name(f"{self.path.stem}.reserved.json")
+        self.restart_path = self.path.with_name(f"{self.path.stem}.restart.json")
+        self.reserved = frozenset(reserved) | self._declared()
+
+    def _declared(self) -> frozenset[str]:
+        try:
+            names = self._read(self.reserved_path).get("names", [])
+            return frozenset(name for name in names if isinstance(name, str))
+        except (SpecError, TypeError):
+            return frozenset()
+
+    def declare_reserved(self, names: Iterable[str]) -> None:
+        """The program with built-in servers says so, for whoever adds to the same file."""
+        wanted = frozenset(names)
+        try:
+            if wanted != self._declared():
+                self._write(self.reserved_path, {"names": sorted(wanted)})
+        except OSError:
+            pass  # it still refuses these names itself
+
+    def restarts(self) -> dict[str, str] | None:
+        """A mark per server that changes when it has to be restarted. None: can't tell now."""
+        try:
+            return self._read(self.restart_path)
+        except SpecError:
+            return None
+
+    def request_restart(self, names: Iterable[str]) -> None:
+        """For servers whose code may have changed, which listing their tools can't show."""
+        names = list(names)
+        if names:
+            mark = uuid.uuid4().hex
+            self._write(self.restart_path, {**(self.restarts() or {}), **dict.fromkeys(names, mark)})
 
     @staticmethod
     def _read(path: Path) -> dict:
         try:
-            text = path.read_text(encoding="utf-8-sig")
+            text = files.read_text(path)
         except FileNotFoundError:
             return {}
         except (OSError, UnicodeError) as exc:
@@ -40,10 +76,7 @@ class ConfigStore:
 
     @staticmethod
     def _write(path: Path, data: dict) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        os.replace(temporary, path)
+        files.write_json(path, data)
 
     def _document(self) -> dict:
         document = self._read(self.path)

@@ -1,6 +1,7 @@
 """The MCP face of JarvisMCP: three tools, however many tools are behind them.
 
 The calling model decides what to look for, so there is no router, selector or intent rule here.
+(Search still uses a rule-built profile of each tool. No rule interprets the request.)
 """
 
 from __future__ import annotations

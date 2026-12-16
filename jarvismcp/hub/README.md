@@ -14,6 +14,7 @@ Jarvis, tool registries, models or UIs (`app/test_mcp_sync.py` checks the import
 | `connection.py` | One server connection and session, owned by one task |
 | `hub.py` | The operations: start, sync, add, remove, restart |
 | `launch.py` | The environment and folder a user-added process server gets |
+| `files.py` | Reading and atomically writing files that several processes share |
 
 ## Using it from another program
 
@@ -64,6 +65,8 @@ Jarvis's implementation is `app/mcp_adapter.py`.
 - A failed replacement leaves the old process working.
 - An unreadable config file removes nothing.
 - One failing or hanging server doesn't stop the others.
+- A server that `enabled(name)` rejects isn't started. `apply_switches()` starts or stops it later.
+- An added entry can't take the place of a built-in with the same name.
 - Operations run one at a time.
 
 ## Limits

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, AsyncContextManager, Awaitable, Callable, Mapping, Protocol
+from typing import Any, AsyncContextManager, Awaitable, Callable, Collection, Mapping, Protocol
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -49,6 +49,7 @@ class McpHub:
         store: ConfigStore,
         builtins: Mapping[str, Mapping[str, Any]] | None = None,
         *,
+        enabled: Callable[[str], bool] = lambda name: True,
         connect_timeout: float = 90.0,
         list_timeout: float = 20.0,
         transport: Callable[..., Any] = stdio_client,
@@ -60,6 +61,7 @@ class McpHub:
         self.list_timeout = list_timeout
         self.config_error: str | None = None
         self.report: dict[str, dict[str, Any]] = {}  # progress of the latest operation
+        self._enabled = enabled
         self._builtins = {
             name: ServerSpec.from_builtin(name, config) for name, config in (builtins or {}).items()
         }
@@ -71,6 +73,7 @@ class McpHub:
         self._invalid: dict[str, str] = {}
         self._errors: dict[str, str] = {}
         self._connections: dict[str, Connection] = {}
+        self._off: set[str] = set()  # configured and switched off, so not running
         self._lock = asyncio.Lock()  # one operation at a time
         self._auto: dict[str, asyncio.Task] = {}
         self._closed = False
@@ -83,14 +86,19 @@ class McpHub:
         for name in dict.fromkeys([*self._known, *self._waiting, *self._invalid]):
             spec = self._waiting.get(name) or self._known.get(name)
             connection = self._connections.get(name)
-            if name in self._invalid:
+            shadowing = name in self._invalid and name in self._builtins
+            if name in self._invalid and not shadowing:
                 status, error = "invalid", self._invalid[name]
             elif name in self._waiting:
                 status, error = "needs_confirmation", "Press Sync tools to review and confirm it."
+            elif name in self._off:
+                status, error = "switched_off", None
             elif connection is not None and connection.alive:
                 status, error = "connected", self._errors.get(name)
             else:
                 status, error = "failed", self._errors.get(name)
+            if shadowing and not error:
+                error = f"An added entry also named '{name}' is ignored: a built-in has that name."
             result.append({
                 "id": name,
                 "builtin": bool(spec and spec.builtin),
@@ -129,14 +137,17 @@ class McpHub:
                         self._waiting[name] = spec
             for spec in specs:
                 self._known[spec.name] = spec
-                await self._safely(spec, self._replace(spec))
+                await self._safely(spec, self._replace_if_on(spec))
             connected = [spec.name for spec in specs if spec.name in self._connections]
-            failed = [spec.name for spec in specs if spec.name not in self._connections]
+            failed = [spec.name for spec in specs if spec.name not in {*self._connections, *self._off}]
             self.report = {}
             return connected, failed
 
-    async def sync(self) -> None:
-        """Connect what is new, drop what is gone and re-read every server's tools."""
+    async def sync(self, *, restart: Collection[str] = ()) -> None:
+        """Connect what is new, drop what is gone and re-read every server's tools.
+
+        Servers in ``restart`` get a new process instead, as their code may have changed.
+        """
         async with self._lock:
             self.report = {}
             specs = list(self._builtins.values())
@@ -157,9 +168,9 @@ class McpHub:
             for spec in specs:
                 self._step(spec.name, "queued")
             for spec in specs:
-                await self._safely(spec, self._sync_one(spec))
+                await self._safely(spec, self._sync_one(spec, restart=spec.name in restart))
 
-    async def _sync_one(self, spec: ServerSpec) -> None:
+    async def _sync_one(self, spec: ServerSpec, *, restart: bool = False) -> None:
         name = spec.name
         # While the file is unreadable, only definitions that are already trusted get here.
         trusted = spec.builtin or self.config_error is not None or self.store.is_approved(spec)
@@ -171,12 +182,16 @@ class McpHub:
                 return
             self.store.approve(spec)
         self._waiting.pop(name, None)
+        if not self._enabled(name):
+            await self._park(spec)
+            return
+        self._off.discard(name)
 
         connection = self._connections.get(name)
         current = self._known.get(name)
         if connection is not None and not connection.alive:
             await self._drop(spec, "The server stopped.")
-        elif connection is not None and current and current.fingerprint == spec.fingerprint:
+        elif not restart and connection is not None and current and current.fingerprint == spec.fingerprint:
             self._step(name, "connecting")
             try:
                 tools = await connection.refresh(self.list_timeout)
@@ -241,7 +256,19 @@ class McpHub:
         async with self._lock:
             self.report = {}
             self.check_restartable(name)
-            await self._safely(self._known[name], self._replace(self._known[name]))
+            await self._safely(self._known[name], self._replace_if_on(self._known[name]))
+
+    async def apply_switches(self) -> None:
+        """Stop what was switched off and start what was switched on."""
+        if all(self._enabled(name) != (name in self._off) for name in self._known):
+            return
+        async with self._lock:
+            for name, spec in list(self._known.items()):
+                if name in self._waiting:
+                    continue
+                on = self._enabled(name)
+                if on == (name in self._off):
+                    await self._safely(spec, self._replace_if_on(spec))
 
     async def close(self) -> None:
         self._closed = True
@@ -270,6 +297,20 @@ class McpHub:
             self._known[name] = spec
             async with self.host.exclusive():
                 await self.host.unavailable(spec, error)
+
+    async def _replace_if_on(self, spec: ServerSpec) -> None:
+        if not self._enabled(spec.name):
+            await self._park(spec)
+            return
+        self._off.discard(spec.name)
+        await self._replace(spec)
+
+    async def _park(self, spec: ServerSpec) -> None:
+        self._off.add(spec.name)
+        self._known[spec.name] = spec
+        self._errors.pop(spec.name, None)
+        await self._drop(spec, "Switched off.")
+        self._step(spec.name, "switched_off")
 
     async def _replace(self, spec: ServerSpec, *, new: bool = False) -> None:
         """Start the new process, swap, then stop the old one.
@@ -335,6 +376,7 @@ class McpHub:
             await self.host.retract(name)
             self._known.pop(name, None)
             self._errors.pop(name, None)
+            self._off.discard(name)
             if connection is not None:
                 await connection.close()
         self._step(name, "removed")

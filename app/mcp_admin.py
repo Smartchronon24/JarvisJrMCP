@@ -126,7 +126,20 @@ class McpAdmin:
     async def _run(hub, work, job: dict) -> None:
         try:
             await work()
+            _tell_running_sessions(hub, job["action"])
         except Exception as exc:
             job["error"] = str(exc) or type(exc).__name__
         finally:
             job["report"] = list(hub.report.values())
+
+
+def _tell_running_sessions(hub, action: str) -> None:
+    """Harness sessions have their own processes. They restart what was synced or restarted here."""
+    if action not in ("sync", "restart") or not hasattr(hub, "store"):
+        return
+    ready = [name for name, step in hub.report.items() if step.get("status") == "ready"]
+    if action == "sync":
+        # Built-ins are packages, so only a restart by name replaces one.
+        builtins = {server["id"] for server in hub.servers() if server["builtin"]}
+        ready = [name for name in ready if name not in builtins]
+    hub.store.request_restart(ready)

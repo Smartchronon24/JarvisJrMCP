@@ -406,7 +406,9 @@ def _analyze_query_intents(query: str) -> _QueryIntentSignals:
 class DeterministicToolDiscovery(ToolDiscovery):
     """Deterministic metadata & intent-facet discovery returning up to top-k candidates."""
 
-    def __init__(self, *, limit: int | None = DEFAULT_TOP_K_DETERMINISTIC) -> None:
+    def __init__(self, *, limit: int | None = DEFAULT_TOP_K_DETERMINISTIC, intent_rules: bool = True) -> None:
+        # Off where the caller is a model that already wrote what it wants as a search.
+        self.intent_rules = intent_rules
         self.limit = limit
 
     def _candidate_terms(self, meta: ToolMetadata) -> dict[str, set[str]]:
@@ -616,7 +618,7 @@ class DeterministicToolDiscovery(ToolDiscovery):
         if request.parameter_name is not None:
             query_terms |= _tokenize(request.parameter_name)
 
-        signals = _analyze_query_intents(request.query) if has_query else None
+        signals = _analyze_query_intents(request.query) if has_query and self.intent_rules else None
         if signals is not None and not signals.outbound_message:
             # "post" and "share" normalize to "send", but "blog post" is not a send request.
             query_terms.discard("send")
@@ -628,7 +630,7 @@ class DeterministicToolDiscovery(ToolDiscovery):
             {"research", "web", "news", "current", "latest", "recent", "today", "online", "internet"}
             & q_raw_words
         )
-        if has_query:
+        if signals is not None:
             for meta in candidates:
                 prof = registry.get_semantic_profile_object(meta.name) or build_semantic_profile(meta)
                 profiles[meta.name] = prof
@@ -815,12 +817,13 @@ class HybridToolDiscovery(ToolDiscovery):
         semantic_limit: int = DEFAULT_TOP_K_SEMANTIC,
         deterministic_limit: int = DEFAULT_TOP_K_DETERMINISTIC,
         rrf_k: int = 10,
+        intent_rules: bool = True,
     ) -> None:
         self.semantic_limit = semantic_limit
         self.deterministic_limit = deterministic_limit
         self.rrf_k = rrf_k
         self._semantic = SemanticToolDiscovery(limit=semantic_limit)
-        self._deterministic = DeterministicToolDiscovery(limit=deterministic_limit)
+        self._deterministic = DeterministicToolDiscovery(limit=deterministic_limit, intent_rules=intent_rules)
 
     def discover(self, registry: "ToolRegistry", request: DiscoveryRequest) -> DiscoveryResult:
         has_query = bool((request.query or "").strip())

@@ -160,9 +160,11 @@ def reserved_names(builtins: dict) -> set[str]:
 
 def create_hub(host: JarvisHubHost, builtins: dict, **connection_factories: Any) -> McpHub:
     reserved = reserved_names(builtins)
+    store = ConfigStore(_config_file(), reserved=reserved)
+    store.declare_reserved(reserved)  # so the jarvismcp command refuses them too
     return McpHub(
         host,
-        ConfigStore(_config_file(), reserved=reserved),
+        store,
         builtins,
         connect_timeout=float(os.environ.get("JARVIS_MCP_CONNECT_TIMEOUT", "90")),
         **connection_factories,

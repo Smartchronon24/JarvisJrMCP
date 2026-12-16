@@ -28,6 +28,7 @@ with redirect_stdout(sys.stderr):
     from app.workspace import FILESYSTEM_SERVER, TERMINAL_SERVER, workspace
     from config.settings import MCP_SERVERS, OLLAMA_HOST
     from jarvismcp import native_confirm
+    from jarvismcp.hub import ConfigStore
     from jarvismcp.retrieval.semantic import OllamaEmbedder
     from jarvismcp.serve.runtime import ServeConfig
     from jarvismcp.serve.server import run
@@ -90,6 +91,8 @@ def main() -> None:
     parser.add_argument("--writes", choices=("refuse", "ask"), default="refuse")
     with redirect_stdout(sys.stderr):
         config = serve_config(parser.parse_args().writes)
+        # So the jarvismcp command refuses these names in the same file.
+        ConfigStore(config.config_file).declare_reserved(config.reserved)
     run(config)
 
 

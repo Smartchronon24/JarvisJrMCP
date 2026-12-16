@@ -251,6 +251,7 @@ async def test_switched_off_server_is_hidden_and_refused(setup):
         setup.policy.write_text("{ half written", encoding="utf-8")
         assert (await runtime.call("notes__list_notes", {})).is_error, "damage must not switch it on"
         setup.policy.write_text('{"disabled": []}', encoding="utf-8")
+        assert await until(lambda: "notes" in runtime.sessions and runtime.tools("notes"))
         assert not (await runtime.call("notes__list_notes", {})).is_error
     finally:
         await runtime.close()
@@ -355,3 +356,134 @@ def test_cli_add_saves_nothing_when_declined(setup, monkeypatch):
     pasted = json.dumps({"notes": {"command": spec.command, "args": list(spec.args)}})
     assert cli.main(["add", "--config", str(setup.config), pasted]) == 1
     assert setup.store.load()[0] == {}
+
+
+# -- switches, sync and names ------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damaged", [b"{ half written", b"", b'{"disabled": "notes"}', b"[]", b'{"disable": ["notes"]}'])
+async def test_a_damaged_switch_file_switches_everything_off(setup, damaged):
+    setup.store.save(setup.definition())
+    setup.policy.write_bytes(damaged)
+    runtime = await started(setup.runtime())
+    try:
+        assert runtime.sessions == {}, "it must not even start"
+        shown = runtime.servers()[0]
+        assert shown["status"] == "switched_off" and "switch" in shown["error"].lower()
+        setup.policy.write_text('{"disabled": []}', encoding="utf-8")
+        assert await until(lambda: len(runtime.tools("notes")) == 3)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
+async def test_switch_files_saved_by_windows_editors_are_understood(setup, encoding):
+    setup.store.save(setup.definition("notes"))
+    setup.store.save(setup.definition("other"))
+    setup.policy.write_text('{"disabled": ["notes"]}', encoding=encoding)
+    runtime = await started(setup.runtime())
+    try:
+        assert list(runtime.sessions) == ["other"]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_switched_off_server_has_no_process(setup):
+    setup.store.save(setup.definition())
+    setup.policy.write_text('{"disabled": ["notes"]}', encoding="utf-8")
+    runtime = await started(setup.runtime())
+    try:
+        assert not runtime.hub._connections
+        setup.policy.write_text('{"disabled": []}', encoding="utf-8")
+        assert await until(lambda: len(runtime.tools("notes")) == 3)
+        connection = runtime.hub._connections["notes"]
+        setup.policy.write_text('{"disabled": ["notes"]}', encoding="utf-8")
+        assert await until(lambda: not connection.alive and not runtime.hub._connections)
+        assert runtime.servers() == [{"name": "notes", "status": "switched_off", "tools": 0}]
+        await runtime.hub.sync()
+        await runtime.hub.restart("notes")
+        assert not runtime.hub._connections, "neither sync nor restart starts it"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_cli_sync_reaches_a_running_session_and_embeds_only_what_changed(setup, monkeypatch, capsys):
+    from jarvismcp.retrieval.semantic import ToolEmbedder
+
+    class Recording(ToolEmbedder):
+        documents = []
+
+        def embed_documents(self, texts):
+            self.documents.extend(texts)
+            return [vector(text) for text in texts]
+
+        def embed_query(self, text):
+            return vector(text)
+
+    monkeypatch.setattr(cli.native_confirm, "ask", lambda *a: True)
+    script = setup.tmp / "edited.py"
+    script.write_text(FAKE_SERVER, encoding="utf-8")
+    setup.store.save(parse_spec("edited", {
+        "command": sys.executable, "args": [str(script), str(setup.tmp / "log"), "0"], "coding_agents": True,
+    }))
+    embedder = Recording()
+    runtime = await started(Runtime(ServeConfig(setup.config, embedder=embedder, poll_seconds=0.05)))
+    try:
+        assert len(embedder.documents) == 3
+        edited = FAKE_SERVER.replace("server.run()", '''
+@server.tool()
+def get_weather() -> str:
+    "Get the weather"
+    return "sunny"
+
+server.run()''')
+        script.write_text(edited, encoding="utf-8")
+        assert await asyncio.to_thread(cli.main, ["sync", "--config", str(setup.config)]) == 0
+        assert await until(lambda: len(runtime.tools("edited")) == 4)
+        assert len(embedder.documents) == 4, "only the new tool was embedded"
+        assert "running sessions" in capsys.readouterr().out.lower()
+
+        # Only the body changed: the tool list alone can't show this.
+        script.write_text(edited.replace('"sunny"', '"rain"'), encoding="utf-8")
+        before = runtime.sessions["edited"]
+        assert await asyncio.to_thread(cli.main, ["sync", "--config", str(setup.config)]) == 0
+        assert await until(lambda: runtime.sessions["edited"] is not before)
+        assert (await runtime.call("edited__get_weather", {})).content == "rain"
+        assert len(embedder.documents) == 4
+    finally:
+        await runtime.close()
+
+
+def test_cli_refuses_the_name_of_a_builtin(setup, monkeypatch, capsys):
+    ConfigStore(setup.config).declare_reserved({"exa"})
+    monkeypatch.setattr(cli.native_confirm, "ask", lambda *a: pytest.fail("must refuse before asking"))
+    spec = setup.definition()
+    pasted = json.dumps({"exa": {"command": spec.command, "args": list(spec.args)}})
+    assert cli.main(["add", "--config", str(setup.config), pasted]) == 1
+    assert "exa" not in ConfigStore(setup.config).load()[0]
+    assert "exa: failed" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_an_entry_cannot_shadow_a_builtin(setup):
+    setup.store.save(setup.definition("exa"))
+    spec = setup.definition()
+    runtime = await started(setup.runtime(builtins={"exa": {"command": spec.command, "args": list(spec.args)}}))
+    try:
+        assert runtime.servers()[0]["status"] == "connected"
+        assert "exa__list_notes" in await _dispatch(runtime, "list_tools", {"server": "exa"})
+    finally:
+        await runtime.close()
+
+
+def test_harness_search_has_no_intent_rules(setup, monkeypatch):
+    from jarvismcp.catalog.models import ToolMetadata
+    from jarvismcp.retrieval import discovery
+
+    runtime = setup.runtime()
+    runtime.registry.register_tools([ToolMetadata("chat__send_message", "chat", "send_message", "chat", "Send a message", {})])
+    monkeypatch.setattr(discovery, "_analyze_query_intents", lambda query: pytest.fail("intent rules ran"))
+    assert [tool["name"] for tool in asyncio.run(runtime.find("send"))] == ["chat__send_message"]

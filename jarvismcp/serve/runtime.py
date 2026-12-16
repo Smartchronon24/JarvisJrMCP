@@ -22,10 +22,12 @@ from qdrant_client import QdrantClient
 from jarvismcp.access.execution import ExecutionResult, ToolExecutionGateway
 from jarvismcp.access.gateway import GatewaySearchRequest, JarvisToolGateway
 from jarvismcp.access.policy import is_read_only
+from jarvismcp.access.switches import Switches
 from jarvismcp.catalog.models import ToolMetadata, guess_capability
 from jarvismcp.catalog.registry import ToolRegistry
 from jarvismcp.hub import ConfigStore, Endpoint, McpHub, ServerSpec, SpecError
 from jarvismcp.hub.launch import user_server_params
+from jarvismcp.retrieval.discovery import HybridToolDiscovery
 
 logger = logging.getLogger("jarvismcp.serve")
 
@@ -82,7 +84,7 @@ class _Host:
 
     async def publish(self, spec: ServerSpec, session: Any, tools: list[tuple[str, Any]]) -> dict[str, Any]:
         rt, name = self.runtime, spec.name
-        rt.registry.set_server_enabled(name, name not in rt.disabled())
+        rt.registry.set_server_enabled(name, rt.switches.is_on(name))
         rt.registry.retry_indexing()
         result = await asyncio.to_thread(
             rt.registry.replace_server,
@@ -126,11 +128,14 @@ class Runtime:
         self.config = config
         # In memory always: Jarvis may be running, and a Qdrant folder allows one process.
         self.registry = ToolRegistry(embedder=config.embedder, qdrant_client=QdrantClient(":memory:"))
+        # The harness's model writes the search, so its meaning isn't guessed again here.
+        self.registry.set_discovery_strategy(HybridToolDiscovery(intent_rules=False))
+        self.switches = Switches(config.policy_file)
         self.sessions: dict[str, Any] = {}
         self.tool_map: dict[str, tuple[str, Any]] = {}
         self._store = _SharedStore(config.config_file, reserved={*config.reserved, *config.builtins})
         self.hub = McpHub(
-            _Host(self), self._store, config.builtins,
+            _Host(self), self._store, config.builtins, enabled=self.switches.is_on,
             connect_timeout=config.connect_timeout, transport=transport, session_factory=session_factory,
         )
         self.gateway = JarvisToolGateway(
@@ -142,7 +147,6 @@ class Runtime:
         self._idle.set()
         self._started = asyncio.Event()
         self._task: asyncio.Task | None = None
-        self._disabled: set[str] = set()
 
     # -- lifetime ------------------------------------------------------------
 
@@ -168,6 +172,7 @@ class Runtime:
 
     async def _supervise(self) -> None:
         seen = self._changed_files()
+        marks = self._store.restarts() or {}
         try:
             await self.hub.start()
         except Exception:
@@ -180,11 +185,17 @@ class Runtime:
         while True:
             await asyncio.sleep(self.config.poll_seconds)
             try:
-                now = self._changed_files()
-                if now != seen:
+                now, requested = self._changed_files(), self._store.restarts()
+                restart: set[str] = set()
+                if requested is not None:
+                    restart = {name for name, mark in requested.items() if marks.get(name) != mark}
+                    marks = requested
+                if now != seen or restart:
                     seen = now
-                    await self.hub.sync()
-                elif loop.time() >= retry_at:
+                    await self.hub.sync(restart=restart)
+                self.apply_switches()
+                await self.hub.apply_switches()
+                if loop.time() >= retry_at:
                     retry_at = loop.time() + self.config.retry_seconds
                     # An app such as Obsidian may have been closed when this started.
                     for server in self.hub.servers():
@@ -225,16 +236,12 @@ class Runtime:
             del self.tool_map[key]
 
     def disabled(self) -> set[str]:
-        path = self.config.policy_file
-        if path is None:
-            return set()
         try:
-            self._disabled = set(json.loads(path.read_text(encoding="utf-8")).get("disabled", []))
-        except FileNotFoundError:
-            self._disabled = set()
-        except (OSError, ValueError, AttributeError, TypeError):
-            pass  # half written or damaged: keep what was last known, don't switch everything on
-        return set(self._disabled)
+            configured: Iterable[str] = self._store.load()[0]
+        except SpecError:
+            configured = ()
+        running = [server["id"] for server in self.hub.servers()]
+        return self.switches.disabled({*self.config.builtins, *configured, *running})
 
     def apply_switches(self) -> set[str]:
         """Read again on every request, so the dashboard's switch acts immediately."""
@@ -260,10 +267,15 @@ class Runtime:
             if name not in known and name not in self.server_names():
                 continue  # switched off and not shared
             server = known.get(name, {})
-            status = "switched_off" if name in disabled else server.get("status", "starting")
+            status = server.get("status", "starting")
+            if name in disabled:
+                status = "switched_off"
+            elif status == "switched_off":
+                status = "starting"  # switched on a moment ago
             entry = {"name": name, "status": status, "tools": len(self.tools(name))}
-            if server.get("error") and status != "connected":
-                entry["error"] = server["error"].splitlines()[0][:200]
+            error = self.switches.error if status == "switched_off" else server.get("error")
+            if error and status != "connected":
+                entry["error"] = error.splitlines()[0][:200]
             result.append(entry)
         return result
 
