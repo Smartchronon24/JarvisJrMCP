@@ -312,8 +312,8 @@ async def test_restart_and_remove(fake_server):
     {"env": {"Path": "C:/evil"}},
     {"command": "../relative/program"},
     {"args": ["a\nb"]},
-    {"url": "https://example.com/mcp"},
-    {"description": ""},
+    {"url": "https://example.com/mcp"},  # both a url and a command
+    {"description": "x" * 301},
     {"coding_agents": "yes"},
 ])
 def test_unsafe_or_unusable_definitions_are_rejected(change):

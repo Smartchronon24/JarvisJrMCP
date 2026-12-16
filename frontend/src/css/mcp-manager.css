@@ -131,10 +131,38 @@
     font-size: var(--text-xl);
 }
 
-.mcp-form > label {
+.mcp-found,
+.mcp-blanks,
+.mcp-blanks label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.mcp-form [hidden] {
+    display: none;
+}
+
+.mcp-form label {
+    display: block;
     margin-top: 8px;
     font-size: var(--text-sm);
     color: var(--text-secondary);
+}
+
+.mcp-form .mcp-blanks label {
+    display: flex;
+}
+
+.mcp-found-summary {
+    margin: 8px 0 0;
+    color: var(--success);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+}
+
+.mcp-problem:empty {
+    display: none;
 }
 
 .mcp-form .input-field {
@@ -155,14 +183,14 @@
     font-size: var(--text-xs);
 }
 
-.mcp-paste summary {
+.mcp-options summary {
     padding: 6px 0;
     color: var(--accent-hover);
     font-size: var(--text-sm);
     cursor: pointer;
 }
 
-.mcp-form > .mcp-check {
+.mcp-form .mcp-check {
     display: flex;
     align-items: flex-start;
     gap: 8px;

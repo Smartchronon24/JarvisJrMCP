@@ -319,7 +319,7 @@ Another harness doesn't need the Router: its own model calls `search`, then `exe
 | Medium | The Router prompt grows with every MCP and will blur at a few dozen | Retrieve candidate capabilities first, then route |
 | Medium | The intent guard can send "list my pods" to filesystem when the Router doesn't delegate | Remove it or derive it from manifests |
 | Medium | Retrieval found 42 of 45 benchmark cases, and deterministic selection kept 30 | Improve selection before adding a reranker |
-| Medium | stdio MCPs only | Streamable HTTP transport and OAuth |
+| Medium | Servers with a url can't use browser sign-in, except through mcp-remote | OAuth in mcp_hub/remote.py |
 | Low | No health check, so a crash shows at the next Sync | Periodic ping |
 | Low | Built-in edits in `settings.py` need a restart | Manifests |
 | Low | Startup is sequential, up to 90 seconds for each hung server | Connect in parallel |
@@ -352,5 +352,6 @@ Another harness doesn't need the Router: its own model calls `search`, then `exe
 | A role's model | Settings page | Code |
 | What coding agents may do | gateway_policy.py | Gateway |
 | How changes are confirmed | native_confirm.py, or `confirm` in the adapter | Hub |
-| Remote MCP transport | connection.py and spec.py in mcp_hub | Everything else |
+| Remote MCP transport | remote.py in mcp_hub | Everything else |
+| What Add MCP understands when pasted | paste.py in mcp_hub | The UI |
 | The Add and Sync UI | mcp-manager.js and mcp-manager.css | Other screens |

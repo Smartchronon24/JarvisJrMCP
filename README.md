@@ -375,9 +375,13 @@ and retries automatically.
 
 On the **Tools** page:
 
-- **+ Add MCP** takes a command, or the JSON from a server's README. Windows asks you to
+- **+ Add MCP** has one box. Paste any of these:
+  - JSON from a README or an app's settings, with a `url` or a `command`
+  - a web address such as `https://127.0.0.1:27124/mcp/`
+  - a command such as `npx -y some-mcp-server`, or a `claude mcp add ...` line
+
+  It asks only for what the text left blank, usually the API key. Windows asks you to
   confirm, then the server is connected, indexed and given to the Router. No restart.
-  Say what it is for: the Router decides from that sentence.
 - **Sync tools** re-reads every server's tools and `data/mcp_servers.json`, and indexes
   only what changed. New or hand-edited entries ask for confirmation first.
 - **Restart** (on a card) is for a server whose own code changed.
@@ -388,7 +392,12 @@ hidden from coding agents unless you share it. Through the gateway, coding agent
 only use read-only tools (`app/gateway_policy.py`). Sending, writing and deleting need
 the Jarvis chat, which can ask you first.
 
-Only servers started by a command (stdio) are supported.
+Servers with a `url` (streamable HTTP, or the older SSE) need no npx or uvx. A self-signed
+certificate is accepted only for apps on this computer. Browser sign-in (OAuth) isn't built
+in: for such a service, paste `npx -y mcp-remote <its address>`.
+
+**Obsidian:** keep Obsidian open, go to Settings, Local REST API with MCP, copy the sample
+JSON (the key is already in it) and paste it into Add MCP.
 
 | Variable | Default | Purpose |
 |---|---|---|

@@ -13,6 +13,8 @@ import anyio
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 
+from mcp_hub.remote import Endpoint, open_remote
+
 MAX_PAGES = 200
 MAX_TOOL_NAME_CHARS = 64  # the limit of OpenAI-compatible APIs, for "server__tool"
 
@@ -71,7 +73,7 @@ def renamed(tool: Any, name: str) -> Any:
 
 
 class Connection:
-    """Owns a server's process and session from start to finish, in a task of its own.
+    """Owns a server's process or HTTP connection, and its session, in a task of its own.
 
     anyio requires the task that opened the stdio client to be the one that closes it.
     With one task per server, any request can open or close any server, and one
@@ -80,7 +82,7 @@ class Connection:
 
     def __init__(
         self,
-        params: StdioServerParameters,
+        params: StdioServerParameters | Endpoint,
         *,
         session_options: dict[str, Any] | None = None,
         capture_errors: bool = False,
@@ -92,9 +94,10 @@ class Connection:
         self.session: Any = None
         self.tools: list[Any] = []
         self._options = dict(session_options or {})
-        self._capture_errors = capture_errors
+        self._remote = isinstance(params, Endpoint)
+        self._capture_errors = capture_errors and not self._remote  # only a process has stderr
         self._on_tools_changed = on_tools_changed
-        self._transport = transport
+        self._transport = open_remote if self._remote else transport
         self._session_factory = session_factory
         self._stop: asyncio.Event | None = None
         self._task: asyncio.Task | None = None

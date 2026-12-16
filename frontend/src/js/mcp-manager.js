@@ -17,7 +17,7 @@ const MCP_JOB_TITLES = {
 const MCP_STEP_TEXT = {
     queued: () => 'Queued',
     confirm: () => 'Answer the Windows pop-up (it may be behind this window). No answer in 2 minutes means No.',
-    connecting: () => 'Connecting and reading its tools. A first download can take a minute.',
+    connecting: () => 'Connecting and reading its tools. This can take a minute the first time.',
     waiting: () => 'Waiting for the current chat request to finish',
     indexing: (step) => `Profiling and indexing ${mcpCount(step.tools, 'tool')}`,
     ready: (step) => mcpResultText(step),
@@ -45,10 +45,6 @@ function mcpResultText(step) {
         parts.push(`only ${step.indexed} searchable by meaning. Start Ollama and Sync again; keyword search works meanwhile`);
     }
     return parts.join(', ');
-}
-
-function mcpLines(text) {
-    return text.split('\n').map((line) => line.trim()).filter(Boolean);
 }
 
 class McpManager {
@@ -102,43 +98,33 @@ class McpManager {
             <dialog class="mcp-dialog" aria-labelledby="mcp-dialog-title">
                 <form class="mcp-form" autocomplete="off" novalidate>
                     <h2 id="mcp-dialog-title">Add an MCP server</h2>
-                    <p class="mcp-hint">An MCP server is a program that runs on this computer as you. Add only ones you trust. Windows will ask you to confirm.</p>
+                    <label for="mcp-paste">Paste what the app or its README gives you</label>
+                    <textarea class="input-field" id="mcp-paste" rows="7" spellcheck="false"
+                        placeholder="JSON, a web address, or a command"></textarea>
+                    <p class="mcp-hint">Any of the three works. JSON with a "url" needs no command, npx or uvx.</p>
 
-                    <details class="mcp-paste">
-                        <summary>Paste the JSON config from the server's README</summary>
-                        <textarea class="input-field" id="mcp-paste" rows="5" spellcheck="false"
-                            placeholder='{"mcpServers": {"github": {"command": "npx", "args": ["-y", "..."]}}}'></textarea>
-                        <button type="button" class="ghost-btn mcp-fill-btn">Fill in the form</button>
-                    </details>
+                    <div class="mcp-found" hidden>
+                        <p class="mcp-found-summary" role="status"></p>
+                        <label for="mcp-pick" class="mcp-pick">Which server?</label>
+                        <select class="input-field mcp-pick" id="mcp-pick"></select>
+                        <label for="mcp-name">Name</label>
+                        <input class="input-field" id="mcp-name" name="name" maxlength="24">
+                        <div class="mcp-blanks"></div>
+                        <p class="mcp-form-message error mcp-problem"></p>
+                        <details class="mcp-options">
+                            <summary>Options</summary>
+                            <label for="mcp-description">What is it for? (optional, helps Jarvis know when to use it)</label>
+                            <input class="input-field" id="mcp-description" name="description" maxlength="300"
+                                placeholder="My notes, journal and to-do lists">
+                            <label class="mcp-check">
+                                <input type="checkbox" name="coding_agents">
+                                <span>Share with coding agents (Claude, Codex, Copilot). They get its read-only tools and will not ask you before each call.</span>
+                            </label>
+                        </details>
+                    </div>
 
-                    <label for="mcp-name">Name</label>
-                    <input class="input-field" id="mcp-name" name="name" maxlength="24" placeholder="github">
-
-                    <label for="mcp-description">What is it for?</label>
-                    <input class="input-field" id="mcp-description" name="description" maxlength="300"
-                        placeholder="GitHub repositories, issues and pull requests">
-                    <p class="mcp-hint">The Router reads this to decide when to use the server, so name the subjects it covers.</p>
-
-                    <label for="mcp-command">Command</label>
-                    <input class="input-field" id="mcp-command" name="command" spellcheck="false"
-                        placeholder="npx, uvx, or a full path to a program">
-
-                    <label for="mcp-args">Arguments, one per line, without quotes</label>
-                    <textarea class="input-field" id="mcp-args" name="args" rows="3" spellcheck="false"></textarea>
-
-                    <label for="mcp-env">Settings and keys, one NAME=value per line (optional)</label>
-                    <textarea class="input-field" id="mcp-env" name="env" rows="2" spellcheck="false"></textarea>
-                    <p class="mcp-hint">Saved unencrypted in data/mcp_servers.json, which git ignores. It gets none of Jarvis's own keys.</p>
-
-                    <label for="mcp-cwd">Working folder, full path (optional)</label>
-                    <input class="input-field" id="mcp-cwd" name="cwd" spellcheck="false">
-
-                    <label class="mcp-check">
-                        <input type="checkbox" name="coding_agents">
-                        <span>Share with coding agents (Claude, Codex, Copilot). They get its read-only tools and will not ask you before each call.</span>
-                    </label>
-
-                    <p class="mcp-form-message" role="status"></p>
+                    <p class="mcp-hint">Add only servers you trust. Windows will ask you to confirm. Keys are saved unencrypted in data/mcp_servers.json, which git ignores.</p>
+                    <p class="mcp-form-message mcp-status" role="status"></p>
                     <div class="mcp-form-actions">
                         <button type="button" class="ghost-btn mcp-close-btn">Close</button>
                         <button type="submit" class="settings-save-btn" data-mcp-busy>Add MCP</button>
@@ -148,9 +134,19 @@ class McpManager {
         `);
         this.dialog = document.body.querySelector('.mcp-dialog');
         this.form = this.dialog.querySelector('form');
-        this.message = this.dialog.querySelector('.mcp-form-message');
+        this.message = this.dialog.querySelector('.mcp-status');
+        this.pasteBox = this.dialog.querySelector('#mcp-paste');
+        this.found = this.dialog.querySelector('.mcp-found');
+        this.picker = this.dialog.querySelector('#mcp-pick');
+        this.blanks = this.dialog.querySelector('.mcp-blanks');
+        this.resetPaste();
+
         this.dialog.querySelector('.mcp-close-btn').addEventListener('click', () => this.dialog.close());
-        this.dialog.querySelector('.mcp-fill-btn').addEventListener('click', () => this.fillFromPaste());
+        this.pasteBox.addEventListener('input', () => {
+            clearTimeout(this.readTimer);
+            this.readTimer = setTimeout(() => this.readPaste(), 250);
+        });
+        this.picker.addEventListener('change', () => this.showServer(Number(this.picker.value)));
         this.form.addEventListener('submit', (event) => {
             event.preventDefault();
             this.submit();
@@ -160,7 +156,7 @@ class McpManager {
     openDialog() {
         this.say('');
         this.dialog.showModal();
-        this.form.elements.namedItem('name').focus();
+        this.pasteBox.focus();
     }
 
     say(text, failed = false) {
@@ -168,57 +164,126 @@ class McpManager {
         this.message.classList.toggle('error', failed);
     }
 
-    fillFromPaste() {
-        try {
-            const pasted = JSON.parse(this.dialog.querySelector('#mcp-paste').value);
-            let name = '';
-            let config = pasted;
-            if (!pasted.command) {
-                const entries = Object.entries(pasted.mcpServers || pasted.servers || pasted);
-                if (entries.length !== 1) throw new Error('paste one server at a time');
-                [[name, config]] = entries;
-            }
-            if (config?.url) throw new Error('only servers started by a command are supported, not URLs');
-            if (!config?.command) throw new Error('there is no "command" in it');
+    resetPaste() {
+        this.servers = [];
+        this.server = null;
+        this.readText = null;
+        this.found.hidden = true;
+    }
 
-            const set = (field, value) => { this.form.elements.namedItem(field).value = value; };
-            if (name) set('name', name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24));
-            set('command', config.command);
-            set('args', (config.args || []).join('\n'));
-            set('env', Object.entries(config.env || {}).map(([key, value]) => `${key}=${value}`).join('\n'));
-            set('cwd', config.cwd || '');
-            if (config.description) set('description', config.description);
-            this.say('Filled in. Replace any placeholder keys, and say what it is for.');
+    /** Runs as you type or paste, so there is no extra button to find. */
+    async readPaste() {
+        clearTimeout(this.readTimer);
+        const text = this.pasteBox.value;
+        if (!text.trim()) {
+            this.resetPaste();
+            this.say('');
+            return false;
+        }
+        if (text === this.readText && this.server) return true;
+        try {
+            const res = await fetch('/api/mcp-paste', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text }),
+            });
+            if (res.status === 404 || res.status === 405) throw new Error('Restart Jarvis to finish the update, then try again.');
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || `Jarvis answered ${res.status}.`);
+            if (text !== this.pasteBox.value) return false; // an answer to older text
+            if (text === this.readText) return true; // already shown: keep what was typed below
+
+            this.readText = text;
+            this.servers = data.servers;
+            this.picker.replaceChildren(...this.servers.map((server, index) => new Option(server.name, index)));
+            this.dialog.querySelectorAll('.mcp-pick').forEach((node) => { node.hidden = this.servers.length < 2; });
+            this.showServer(0);
+            this.say('');
+            return true;
         } catch (error) {
-            this.say(`Could not use that JSON: ${error.message}.`, true);
+            if (text !== this.pasteBox.value) return false;
+            this.resetPaste();
+            this.say(error.message, true);
+            return false;
         }
     }
 
-    readForm() {
-        const value = (field) => this.form.elements.namedItem(field).value.trim();
-        const env = {};
-        for (const line of mcpLines(value('env'))) {
-            const split = line.indexOf('=');
-            // The line itself may be a key, so it is not repeated in the message.
-            if (split < 1) throw new Error('Each settings line must look like NAME=value.');
-            env[line.slice(0, split).trim()] = line.slice(split + 1).trim();
+    showServer(index) {
+        const server = this.servers[index];
+        const { config } = server;
+        this.server = server;
+        this.found.hidden = false;
+        this.form.elements.namedItem('name').value = server.name;
+        this.form.elements.namedItem('description').value = config.description || '';
+        this.dialog.querySelector('.mcp-problem').textContent = server.problem || '';
+
+        let summary;
+        if (config.url) {
+            let host = config.url;
+            try { host = new URL(config.url).host; } catch { /* reported when adding */ }
+            summary = `Found a server at ${host}. No command needed.`;
+        } else {
+            summary = `Found a server that runs with ${config.command}.`;
         }
-        return {
-            name: value('name'),
-            config: {
-                command: value('command'),
-                args: mcpLines(value('args')),
-                env,
-                cwd: value('cwd'),
-                description: value('description'),
-                coding_agents: this.form.elements.namedItem('coding_agents').checked,
-            },
+        this.dialog.querySelector('.mcp-found-summary').textContent = summary;
+
+        // Ask only for what the pasted text left blank.
+        this.blanks.replaceChildren();
+        server.placeholders.forEach((token) => this.addBlank(`Replace ${token}`, token));
+        const hasKey = Object.keys(config.headers || {}).length > 0 || server.placeholders.length > 0;
+        if (config.url && !hasKey) this.addBlank('API key (leave empty if it needs none)', '');
+    }
+
+    addBlank(text, token) {
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        label.textContent = text;
+        input.className = 'input-field';
+        input.type = /path/i.test(token) ? 'text' : 'password';
+        input.autocomplete = 'new-password';
+        input.dataset.token = token;
+        label.append(input);
+        this.blanks.append(label);
+    }
+
+    buildRequest() {
+        const blanks = new Map();
+        let key = '';
+        this.blanks.querySelectorAll('input').forEach((input) => {
+            const value = input.value.trim();
+            if (!input.dataset.token) {
+                key = value;
+            } else if (!value) {
+                input.focus();
+                throw new Error(`Fill in "Replace ${input.dataset.token}".`);
+            } else {
+                blanks.set(input.dataset.token, value);
+            }
+        });
+        const tokens = [...blanks.keys()]
+            .sort((a, b) => b.length - a.length)
+            .map((token) => token.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'));
+        const fill = (value) => {
+            if (Array.isArray(value)) return value.map(fill);
+            if (value && typeof value === 'object') {
+                return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, fill(item)]));
+            }
+            if (typeof value !== 'string' || !tokens.length) return value;
+            // One pass, so a typed value is never itself substituted.
+            return value.replace(new RegExp(tokens.join('|'), 'g'), (token) => blanks.get(token));
         };
+        const config = fill(this.server.config);
+        if (key) config.headers = { Authorization: /^Bearer\s/i.test(key) ? key : `Bearer ${key}` };
+        config.description = this.form.elements.namedItem('description').value.trim();
+        config.coding_agents = this.form.elements.namedItem('coding_agents').checked;
+        return { name: this.form.elements.namedItem('name').value.trim(), config };
     }
 
     async submit() {
         try {
-            const body = this.readForm();
+            if (!this.pasteBox.value.trim()) throw new Error('Paste the JSON, address or command first.');
+            if (!(await this.readPaste())) return; // it already said what is wrong
+            const body = this.buildRequest();
             this.say('Starting…');
             this.addJobId = await this.post('add', body);
             this.poll();
@@ -285,7 +350,7 @@ class McpManager {
         this.addJobId = null;
         if (step?.status === 'ready' && !job.error) {
             this.form.reset();
-            this.dialog.querySelector('#mcp-paste').value = '';
+            this.resetPaste();
             this.say('');
             this.dialog.close();
         } else {

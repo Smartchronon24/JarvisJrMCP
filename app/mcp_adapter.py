@@ -19,7 +19,7 @@ from app import native_confirm
 from app.agents.multi_agent import CAPABILITY_REGISTRY
 from app.tools.models import SERVER_CAPABILITY_MAP
 from app.workspace import FILESYSTEM_SERVER, TERMINAL_SERVER, workspace
-from mcp_hub import ConfigStore, McpHub, ServerSpec
+from mcp_hub import ConfigStore, Endpoint, McpHub, ServerSpec
 from mcp_hub.connection import renamed
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -35,6 +35,10 @@ _PASS_THROUGH = (
 # The UI hides tool events from servers with the first three names.
 _RESERVED_NAMES = {"router", "worker", "planner", "jarvis", "general", "constructor"}
 
+_URL_QUESTIONS = {
+    "add": "Connect Jarvis to this MCP server?\n\nJarvis will send it the headers below and your tool requests.",
+    "changed": "Connect to this new or edited MCP server?\n\nJarvis will send it the headers below and your tool requests.",
+}
 _QUESTIONS = {
     "add": "Add this MCP server to Jarvis?\n\nIt is a program that will run on this computer as you.",
     "changed": "Start this new or edited MCP server?\n\nIt is a program that will run on this computer as you.",
@@ -61,7 +65,9 @@ class JarvisHubHost:
         """The built-in capabilities plus one for each server the user added."""
         return {**CAPABILITY_REGISTRY, **self.installed}
 
-    def prepare(self, spec: ServerSpec) -> tuple[StdioServerParameters, dict[str, Any]]:
+    def prepare(self, spec: ServerSpec) -> tuple[StdioServerParameters | Endpoint, dict[str, Any]]:
+        if spec.url:
+            return spec.endpoint, {}
         args, env, cwd = list(spec.args), spec.env, spec.cwd
         options: dict[str, Any] = {}
         if spec.builtin:
@@ -89,7 +95,8 @@ class JarvisHubHost:
 
     async def confirm(self, action: str, spec: ServerSpec) -> bool:
         details = f"Name: {spec.name}" if action == "remove" else spec.confirmation_text()
-        return await asyncio.to_thread(native_confirm.ask, f"{_QUESTIONS[action]}\n\n{details}")
+        question = (_URL_QUESTIONS.get(action) if spec.url else None) or _QUESTIONS[action]
+        return await asyncio.to_thread(native_confirm.ask, f"{question}\n\n{details}")
 
     async def publish(self, spec: ServerSpec, session: Any, tools: list[tuple[str, Any]]) -> dict[str, Any]:
         agent, name = self.agent, spec.name
@@ -150,10 +157,12 @@ class JarvisHubHost:
             del self.agent.tool_map[key]
 
     def _add_capability(self, spec: ServerSpec, names: list[str]) -> None:
-        description = spec.description.rstrip(".") + "."
+        # Nobody has to write a purpose: the name and the tool names say what it is.
+        purpose = spec.description or f"Anything involving the user's {spec.name.replace('-', ' ')}"
+        description = purpose.rstrip(".") + "."
         if names:
             # A short purpose alone is often too vague to route on.
-            description += f" Tools include: {', '.join(names[:15])}."
+            description += f" Tools include: {', '.join(names[:20])}."
         self.installed[spec.name] = {"description": description, "mcps": [spec.name]}
 
 

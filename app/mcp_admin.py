@@ -13,7 +13,7 @@ from typing import Any, Callable
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from mcp_hub import SpecError
+from mcp_hub import SpecError, read_paste
 
 
 class McpAdmin:
@@ -46,6 +46,7 @@ class McpAdmin:
     def routes(self) -> list[Route]:
         return [
             Route("/api/mcp", self.status, methods=["GET"]),
+            Route("/api/mcp-paste", self.paste, methods=["POST"]),
             Route("/api/mcp/{action}", self.start_job, methods=["POST"]),
         ]
 
@@ -58,6 +59,25 @@ class McpAdmin:
             report = list(hub.report.values()) if self._running else self._job.get("report", [])
             job = {**self._job, "running": self._running, "report": report}
         return JSONResponse({"servers": hub.servers(), "job": job, "config_error": hub.config_error})
+
+    async def paste(self, request):
+        """What was pasted, understood. Starts and saves nothing."""
+        hub = getattr(self._get_agent(), "hub", None)
+        if hub is None:
+            return JSONResponse({"error": "Jarvis is still starting."}, status_code=503)
+        if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+            return JSONResponse({"error": "Send JSON."}, status_code=415)
+        try:
+            data = await request.json()
+            servers = read_paste(data.get("text") if isinstance(data, dict) else None)
+        except SpecError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except ValueError:
+            return JSONResponse({"error": "That couldn't be read."}, status_code=400)
+        for server in servers:
+            if server["name"] in hub.store.reserved:
+                server["name"] = f"{server['name'][:20]}-2"  # a built-in has that name
+        return JSONResponse({"servers": servers}, headers={"Cache-Control": "no-store"})
 
     async def start_job(self, request):
         hub = getattr(self._get_agent(), "hub", None)

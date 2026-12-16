@@ -10,6 +10,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from mcp_hub.connection import Connection, describe_error, name_tools
+from mcp_hub.remote import Endpoint
 from mcp_hub.spec import ServerSpec, SpecError, parse_spec
 from mcp_hub.store import ConfigStore
 
@@ -19,8 +20,11 @@ logger = logging.getLogger("mcp_hub")
 class HubHost(Protocol):
     """What the hub needs from the program using it."""
 
-    def prepare(self, spec: ServerSpec) -> tuple[StdioServerParameters, dict[str, Any]]:
-        """How to start the server, and any extra ClientSession options."""
+    def prepare(self, spec: ServerSpec) -> tuple[StdioServerParameters | Endpoint, dict[str, Any]]:
+        """How to start or reach the server, and any extra ClientSession options.
+
+        For a server with a url, return ``spec.endpoint``.
+        """
 
     async def confirm(self, action: str, spec: ServerSpec) -> bool:
         """Ask the user. ``action`` is "add", "changed" or "remove"."""
