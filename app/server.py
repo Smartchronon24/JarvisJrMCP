@@ -266,8 +266,11 @@ async def post_chat(request):
     if not message:
         return JSONResponse({"error": "Empty message"}, status_code=400)
 
+    if chat_lock.locked():
+        return JSONResponse({"error": "Jarvis is still working on another request."}, status_code=409)
     try:
-        reply = await agent.chat(message)
+        async with chat_lock:
+            reply = await agent.chat(message, enforce_approval=True)
         return JSONResponse({"role": "assistant", "content": reply})
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)

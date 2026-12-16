@@ -73,6 +73,11 @@ def _parse_tool_key(tool_key: str):
 
 _STREAM_END = object()
 
+_NO_ONE_TO_ASK = (
+    "[Denied] This tool call needs the user's approval, and this endpoint has no way to ask, "
+    "so it did not run. Tell the user to send the request from the Jarvis chat page."
+)
+
 
 async def _stream_chunks(response):
     """Read a provider's blocking stream without freezing the server between chunks."""
@@ -381,6 +386,14 @@ class JarvisAgent:
                     f"{', '.join(outside)}. Work inside the workspace instead."
                 )
             self._append_message({"role": "tool", "content": message})
+
+    def _needs_approval(self, scoped_name: str, arguments: dict) -> bool:
+        if self.tool_approval_mode != "auto":
+            return True
+        server, tool = _parse_tool_key(scoped_name)
+        server = server or ""
+        arguments = workspace.normalize_arguments(server, arguments)
+        return bool(workspace.outside_paths(server, tool, arguments))
 
     def _record_tool_call(self, call: dict, outcome: str, **fields) -> None:
         """Log one tool call in bookkeeping. Logging must never break the call it describes."""
@@ -795,8 +808,12 @@ class JarvisAgent:
             return self.conversation
         return [{**first, "content": first["content"] + "\n" + _workspace_note()}, *self.conversation[1:]]
 
-    async def chat(self, user_message: str) -> str:
-        """Send a message, handle any tool calls, stream the reply to stdout."""
+    async def chat(self, user_message: str, *, enforce_approval: bool = False) -> str:
+        """Send a message, handle any tool calls, stream the reply to stdout.
+
+        ``enforce_approval`` is for callers that can't show an approval card: a call
+        that would need one is refused instead of run.
+        """
         self._append_message({"role": "user", "content": user_message})
 
         print("\n  [LLM] Processing request...")
@@ -884,7 +901,10 @@ class JarvisAgent:
                     arguments = tc.function.arguments or {}
 
                     print(f"\n  [LLM] Requesting tool: {scoped_name}")
-                    tool_result = await self.execute_tool(scoped_name, arguments)
+                    if enforce_approval and self._needs_approval(scoped_name, arguments):
+                        tool_result = _NO_ONE_TO_ASK
+                    else:
+                        tool_result = await self.execute_tool(scoped_name, arguments)
 
                     self._append_message({
                         "role": "tool",
