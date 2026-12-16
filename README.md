@@ -15,6 +15,9 @@ Jarvis combines a capability-based multi-agent system with a provider-neutral CL
 
 ## Architecture
 
+For the detailed architecture, the separation analysis and the roadmap, see
+[docs/JARVISMCP_ARCHITECTURE.md](docs/JARVISMCP_ARCHITECTURE.md).
+
 ```mermaid
 flowchart TB
   subgraph Frontend [Claudex Studio UI]
@@ -367,3 +370,27 @@ and retries automatically.
 | `JARVIS_QDRANT_PATH` | in memory | Folder for a persistent local index |
 | `JARVIS_QDRANT_URL` | unset | Use a Qdrant server instead |
 | `JARVIS_SEMANTIC_SCORE_THRESHOLD` | `0.25` | Minimum semantic similarity |
+
+## Adding MCP servers while Jarvis runs
+
+On the **Tools** page:
+
+- **+ Add MCP** takes a command, or the JSON from a server's README. Windows asks you to
+  confirm, then the server is connected, indexed and given to the Router. No restart.
+  Say what it is for: the Router decides from that sentence.
+- **Sync tools** re-reads every server's tools and `data/mcp_servers.json`, and indexes
+  only what changed. New or hand-edited entries ask for confirmation first.
+- **Restart** (on a card) is for a server whose own code changed.
+- **Remove** (on a card) is for servers you added. Built-ins can be switched off in Settings.
+
+An added server receives only the settings you give it, none of Jarvis's keys. It is
+hidden from coding agents unless you share it. Through the gateway, coding agents can
+only use read-only tools (`app/gateway_policy.py`). Sending, writing and deleting need
+the Jarvis chat, which can ask you first.
+
+Only servers started by a command (stdio) are supported.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `JARVIS_MCP_SERVERS_FILE` | `data/mcp_servers.json` | Servers you added |
+| `JARVIS_MCP_CONNECT_TIMEOUT` | `90` | Seconds allowed to start one server |
