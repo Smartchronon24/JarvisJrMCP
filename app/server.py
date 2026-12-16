@@ -21,6 +21,7 @@ from app.tools.transport import GatewayTransport
 
 # Import our JarvisAgent and validation
 from app.agents.ollama_agent import JarvisAgent, validate_provider
+from app.gateway_policy import coding_agent_policy
 from config.settings import TOOL_APPROVAL_MODE
 
 agent = None
@@ -112,7 +113,9 @@ async def create_gateway_session(request):
     if not agent:
         return JSONResponse({"error": "Agent not initialized"}, status_code=503)
     session = gateway_transport.create_session(
-        JarvisToolGateway(agent.execution_gateway.tool_registry, agent.execution_gateway)
+        JarvisToolGateway(
+            agent.execution_gateway.tool_registry, agent.execution_gateway, policy=coding_agent_policy
+        )
     )
     return JSONResponse(session)
 

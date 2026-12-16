@@ -19,6 +19,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from app.agents.ollama_agent import JarvisAgent, validate_provider
+from app.gateway_policy import coding_agent_policy
 from app.tools.gateway import JarvisToolGateway, GatewaySearchRequest
 from app.tools.transport import GatewayTransport
 
@@ -73,7 +74,9 @@ async def create_gateway_session(request) -> JSONResponse:
     if not agent:
         return JSONResponse({"error": "Agent not initialized"}, status_code=503)
     session = gateway_transport.create_session(
-        JarvisToolGateway(agent.execution_gateway.tool_registry, agent.execution_gateway)
+        JarvisToolGateway(
+            agent.execution_gateway.tool_registry, agent.execution_gateway, policy=coding_agent_policy
+        )
     )
     return JSONResponse(session)
 

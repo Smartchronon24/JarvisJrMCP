@@ -97,6 +97,7 @@ class ToolMetadata:
     input_schema: dict[str, Any]     # raw MCP inputSchema — preserved verbatim
     enabled: bool = True
     available: bool = True
+    exposed: bool = True  # may external coding agents use it through the tool gateway?
 
     def __post_init__(self) -> None:
         """Normalize the minimal metadata needed for consistent registry discovery."""

@@ -7,9 +7,9 @@ existing :class:`ToolExecutionGateway`.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
-from typing import Any
+from typing import Any, Callable
 
 from app.tools.discovery import DiscoveryRequest, DiscoveryResult
 from app.tools.execution import ExecutionResult, ToolExecutionGateway
@@ -96,9 +96,13 @@ class JarvisToolGateway:
         self,
         registry: ToolRegistry,
         execution_gateway: ToolExecutionGateway,
+        *,
+        policy: Callable[[ToolMetadata, dict[str, Any]], str | None] | None = None,
     ) -> None:
+        """``policy`` returns why a call is refused, or None to allow it."""
         self.registry = registry
         self.execution_gateway = execution_gateway
+        self.policy = policy
 
     def search(
         self,
@@ -120,6 +124,15 @@ class JarvisToolGateway:
             enabled_only=True,
             available_only=True,
         )
+        catalog = self.registry.get_tools()
+        hidden = {meta.server for meta in catalog if not meta.exposed}
+        if hidden:
+            # Narrowed before ranking, so hidden servers don't use up the top results.
+            visible = {meta.server for meta in catalog} - hidden
+            servers = visible & set(request.servers) if request.servers else visible
+            if not servers:
+                return GatewaySearchResponse(tools=[], total_candidates=0)
+            discovery_request = replace(discovery_request, servers=tuple(sorted(servers)))
         result: DiscoveryResult = self.registry.discover(discovery_request)
         return GatewaySearchResponse(
             tools=[_serialize_metadata(meta) for meta in result.candidates],
@@ -132,6 +145,23 @@ class JarvisToolGateway:
         arguments: dict[str, Any] | None = None,
     ) -> ExecutionResult:
         """Delegate execution and preserve its normalized result contract."""
+        meta = self.registry.get_tool(tool_name) if isinstance(tool_name, str) else None
+        if meta is not None and not meta.exposed:
+            return ExecutionResult.from_error(
+                status="forbidden",
+                error_type="not_exposed",
+                message=f"[Error] MCP server '{meta.server}' is not shared with coding agents.",
+                retryable=False,
+            )
+        if meta is not None and self.policy is not None:
+            refusal = self.policy(meta, arguments if isinstance(arguments, dict) else {})
+            if refusal:
+                return ExecutionResult.from_error(
+                    status="forbidden",
+                    error_type="policy_refused",
+                    message=f"[Error] {refusal}",
+                    retryable=False,
+                )
         return await self.execution_gateway.execute(tool_name, arguments)
 
     async def external_action(

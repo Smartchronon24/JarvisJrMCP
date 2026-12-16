@@ -43,6 +43,7 @@ from app.runtime.events import ErrorEvent
 from app.runtime.websocket import RuntimeWebSocketBridge
 from app.runtime.jarvis_mcp import JarvisMCPConfig
 from app.agents.context import canonical_jarvis_context
+from app.gateway_policy import coding_agent_policy
 from app.tools.gateway import JarvisToolGateway
 
 logger = logging.getLogger("jarvis.b8.server")
@@ -282,6 +283,7 @@ class RuntimeServer:
                         JarvisToolGateway(
                             agent.execution_gateway.tool_registry,
                             agent.execution_gateway,
+                            policy=coding_agent_policy,
                         ),
                     )
                     gateway_token, gateway_config_path = mcp_config.create_config()
