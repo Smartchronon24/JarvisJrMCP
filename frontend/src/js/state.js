@@ -10,6 +10,7 @@ class AppState {
         this.toolExecutions = [];
         this.workerPlans = [];
         this.mcpServers = [...mockMcpServers];
+        this.mcpConfigError = null;
         this.settings = JSON.parse(JSON.stringify(mockSettings));
         this.currentPage = 'home';
         this.isStreaming = false;
@@ -248,25 +249,39 @@ class AppState {
                 }));
                 this.notify('message_added', null);
             }
-            
-            // Load tools/MCP status
-            const statusRes = await fetch('/api/status');
+                    } catch (e) {
+            console.error("Failed to load the conversation:", e);
+        }
+        await this.refreshMcpStatus();
+    }
+
+    /** Rebuilt from scratch each time, so a removed server disappears. */
+    async refreshMcpStatus() {
+        try {
+            const [statusRes, mcpRes] = await Promise.all([
+                fetch('/api/status', { cache: 'no-store' }),
+                fetch('/api/mcp', { cache: 'no-store' }),
+            ]);
             if (statusRes.ok) {
                 const status = await statusRes.json();
                 // Map the connected MCPs and their tools
                 const failed = status.failed_servers || {};
-                const known = new Set(this.mcpServers.map(server => server.id));
-                const backendIds = [...status.mcp_servers.map(s => s.id), ...Object.keys(failed)];
+                const mcp = mcpRes.ok ? await mcpRes.json() : { servers: [] };
+                const managed = new Map(mcp.servers.map(server => [server.id, server]));
+                this.mcpConfigError = mcp.config_error || null;
+                const known = new Set(mockMcpServers.map(server => server.id));
+                const backendIds = [...status.mcp_servers.map(s => s.id), ...Object.keys(failed), ...managed.keys()];
                 const extra = [...new Set(backendIds)]
                     .filter(id => !known.has(id))
-                    .map(id => ({ id, name: id, description: 'MCP server', icon: '🔧' }));
-                this.mcpServers = [...this.mcpServers, ...extra].map(server => {
+                    .map(id => ({ id, name: id, description: managed.get(id)?.description || 'MCP server', icon: '🔧' }));
+                this.mcpServers = [...mockMcpServers, ...extra].map(server => {
                     const backendServer = status.mcp_servers.find(s => s.id === server.id);
                     return {
                         ...server,
                         connected: Boolean(backendServer),
                         tools: backendServer ? backendServer.tools : [],
-                        error: failed[server.id] || null,
+                        error: managed.get(server.id)?.error || failed[server.id] || null,
+                        managed: managed.get(server.id) || null,
                         // WhatsApp needs its bridge as well as its MCP server.
                         warning: server.id === 'whatsapp' ? bridgeWarning(status.whatsapp_bridge) : null,
                     };
@@ -284,7 +299,7 @@ class AppState {
                 this.notify('mcp_status_changed', this.mcpServers);
             }
         } catch (e) {
-            console.error("Failed to load initial backend data:", e);
+            console.error("Failed to load the MCP status:", e);
         }
     }
 }

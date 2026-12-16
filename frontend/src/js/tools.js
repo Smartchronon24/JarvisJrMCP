@@ -29,11 +29,18 @@ class ToolsScreen {
             ? tools.map((t) => `<li>${escape(t)}</li>`).join('')
             : '<li class="tool-chip-empty">No tools reported.</li>';
         const state = !server.connected ? 'disconnected' : enabled ? '' : 'off';
-        const label = !server.connected ? (server.error ? 'Failed to start' : 'Not connected') : enabled ? 'Connected' : 'Turned off';
+        const problem = {
+            invalid: 'Invalid settings',
+            needs_confirmation: 'Needs confirmation',
+            failed: 'Not running',
+        }[server.managed?.status];
+        const label = !server.connected
+            ? problem || (server.error ? 'Failed to start' : 'Not connected')
+            : enabled ? 'Connected' : 'Turned off';
         const note = server.error || server.warning;
 
         return `
-            <div class="tool-overview-card${server.connected ? '' : ' offline'}">
+            <div class="tool-overview-card${server.connected ? '' : ' offline'}" data-server-id="${escape(server.id)}">
                 <div class="tool-overview-header">
                     <span class="tool-overview-icon">${serverIcon(server.id)}</span>
                     <div class="tool-overview-info">

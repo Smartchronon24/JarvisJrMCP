@@ -14,7 +14,9 @@ class ActivityScreen {
 
         this.setupEventListeners();
         this.renderActivity();
+        this.renderMcpOptions();
 
+        appState.on('mcp_status_changed', () => this.renderMcpOptions());
         appState.on('tool_call_started', () => this.renderActivity());
         appState.on('tool_call_completed', () => this.renderActivity());
         appState.on('tool_call_failed', () => this.renderActivity());
@@ -35,6 +37,21 @@ class ActivityScreen {
             this.currentMcpFilter = e.target.value;
             this.renderActivity();
         });
+    }
+
+    /** The filter lists whatever is installed now. */
+    renderMcpOptions() {
+        const servers = appState.mcpServers;
+        this.mcpSelect.replaceChildren(
+            new Option('All MCPs', ''),
+            ...servers.map((server) => new Option(server.name || server.id, server.id)),
+        );
+        if (servers.some((server) => server.id === this.currentMcpFilter)) {
+            this.mcpSelect.value = this.currentMcpFilter;
+        } else if (this.currentMcpFilter) {
+            this.currentMcpFilter = '';
+            this.renderActivity();
+        }
     }
 
     renderActivity() {

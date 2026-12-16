@@ -1,0 +1,188 @@
+/* Add / Sync MCP controls on the Tools page (js/mcp-manager.js). */
+
+.page-header.mcp-header {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    column-gap: var(--spacing-md);
+}
+
+.mcp-header > h1,
+.mcp-header > p {
+    grid-column: 1;
+}
+
+.mcp-header-actions {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--spacing-sm);
+}
+
+.mcp-sync-btn {
+    height: 36px;
+    border: 1px solid var(--border);
+}
+
+.mcp-progress {
+    width: 100%;
+    max-width: var(--content-width);
+    margin: 0 auto var(--spacing-md);
+    padding: 12px 16px;
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    font-size: var(--text-sm);
+}
+
+.mcp-progress[hidden] {
+    display: none;
+}
+
+.mcp-progress-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-sm);
+    min-height: 32px;
+}
+
+.mcp-progress ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.mcp-step {
+    display: grid;
+    grid-template-columns: minmax(90px, 160px) minmax(0, 1fr);
+    gap: 12px;
+    padding: 5px 0;
+    color: var(--text-secondary);
+}
+
+.mcp-step > * {
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+}
+
+.mcp-step.ready span,
+.mcp-step.removed span {
+    color: var(--success);
+}
+
+.mcp-step.confirm span,
+.mcp-step.cancelled span {
+    color: var(--warning);
+}
+
+.mcp-step.failed span {
+    color: var(--error);
+}
+
+.mcp-config-error {
+    grid-column: 1 / -1;
+    margin: 0;
+    color: var(--error);
+    font-size: var(--text-sm);
+}
+
+.mcp-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+
+.mcp-card-actions > span {
+    margin-right: auto;
+    color: var(--text-tertiary);
+    font-size: var(--text-xs);
+}
+
+.mcp-dialog {
+    width: min(600px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    margin: auto;
+    padding: 0;
+    overflow-y: auto;
+    color: var(--text-primary);
+    background-color: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-xl);
+}
+
+.mcp-dialog::backdrop {
+    background-color: rgba(0, 0, 0, 0.55);
+}
+
+.mcp-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 24px;
+}
+
+.mcp-form h2 {
+    margin: 0;
+    font-size: var(--text-xl);
+}
+
+.mcp-form > label {
+    margin-top: 8px;
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+}
+
+.mcp-form .input-field {
+    width: 100%;
+    flex-shrink: 0;
+}
+
+.mcp-form textarea.input-field {
+    height: auto;
+    padding: 8px 12px;
+    font-family: var(--font-mono);
+    resize: vertical;
+}
+
+.mcp-hint {
+    margin: 0;
+    color: var(--text-tertiary);
+    font-size: var(--text-xs);
+}
+
+.mcp-paste summary {
+    padding: 6px 0;
+    color: var(--accent-hover);
+    font-size: var(--text-sm);
+    cursor: pointer;
+}
+
+.mcp-form > .mcp-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.mcp-form-message {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}
+
+.mcp-form-message.error {
+    color: var(--error);
+}
+
+.mcp-form-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--spacing-sm);
+    margin-top: 8px;
+}

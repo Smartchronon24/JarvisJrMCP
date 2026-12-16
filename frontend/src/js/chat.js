@@ -55,6 +55,7 @@ class ChatInterface {
         // Hard 14: Fetch live model config from backend on startup
         this._loadModelInfo();
         window.addEventListener('llm-settings-saved', () => this._loadModelInfo());
+        window.addEventListener('mcp-catalog-changed', () => this._loadModelInfo());
     }
 
     // -------------------------------------------------------------------------
