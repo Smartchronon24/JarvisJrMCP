@@ -22,6 +22,7 @@ from app.tools.transport import GatewayTransport
 # Import our JarvisAgent and validation
 from app.agents.ollama_agent import JarvisAgent, validate_provider
 from app.gateway_policy import coding_agent_policy
+from app.mcp_admin import McpAdmin
 from config.settings import TOOL_APPROVAL_MODE
 
 agent = None
@@ -29,6 +30,7 @@ startup_error = None
 provider_warning = None
 chat_lock = asyncio.Lock()
 gateway_transport = GatewayTransport()
+mcp_admin = McpAdmin(lambda: agent, chat_lock)
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -78,6 +80,8 @@ async def startup():
     try:
         agent = JarvisAgent(tool_approval_mode=TOOL_APPROVAL_MODE)
         connected, failed = await agent.connect_servers()
+        # From here on tools may only change between chat requests.
+        agent.hub_host.gate = mcp_admin.exclusive
         print(f"Connected servers: {connected}")
         if failed:
             print(f"Failed servers: {failed}")
@@ -88,6 +92,7 @@ async def startup():
 
 async def shutdown():
     global agent
+    await mcp_admin.stop()
     if agent:
         await agent.shutdown()
     gateway_transport.clear_sessions()
@@ -335,7 +340,8 @@ async def stream_chat(request):
             yield {"data": json.dumps({"type": "request_error", "error": "Empty message"})}
         return EventSourceResponse(empty_msg())
 
-    if chat_lock.locked():
+    # An MCP change holds the lock only for a moment, so wait for that one.
+    if chat_lock.locked() and not mcp_admin.publishing:
         async def busy():
             yield {"data": json.dumps({"type": "request_error", "error": "Jarvis is still working on another request."})}
         return EventSourceResponse(busy())
@@ -778,6 +784,7 @@ routes = [
     Route("/api/jarvis/gateway", endpoint=gateway_request, methods=["POST"]),
     Route("/api/settings/mcp", endpoint=get_mcp_settings, methods=["GET"]),
     Route("/api/settings/mcp", endpoint=post_mcp_settings, methods=["POST"]),
+    *mcp_admin.routes(),
     # LLM Provider & Model Configuration (Phase C.1)
     Route("/api/settings/llm", endpoint=get_llm_config, methods=["GET"]),
     Route("/api/settings/llm/models", endpoint=list_llm_models, methods=["GET"]),

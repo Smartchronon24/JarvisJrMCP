@@ -35,6 +35,7 @@ import time
 
 import logging
 import re
+import threading
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence, Union
 
@@ -150,8 +151,13 @@ class ToolRegistry:
         semantic_limit: int = DEFAULT_TOP_K_SEMANTIC,
         deterministic_limit: int = DEFAULT_TOP_K_DETERMINISTIC,
     ) -> None:
+        # Writers replace these dicts and never change them in place, so a search
+        # running in another thread always reads one complete catalog.
         self._tools: dict[str, ToolMetadata] = {}
         self._profiles: dict[str, SemanticToolProfile] = {}
+        self._write_lock = threading.RLock()
+        # Kept apart from the tools, so re-registering can't switch a server back on.
+        self._disabled_servers: set[str] = set()
         self._semantic_index = QdrantToolIndex(
             embedder=embedder,
             qdrant_client=qdrant_client,
@@ -208,9 +214,8 @@ class ToolRegistry:
         """Add or replace a tool in the registry and index its semantic profile."""
         if metadata.name in self._tools:
             logger.debug("Replacing existing registry entry: %s", metadata.name)
-        self._tools[metadata.name] = metadata
         profile = build_semantic_profile(metadata)
-        self._profiles[metadata.name] = profile
+        self._store([metadata], {metadata.name: profile})
         self._semantic_index.index_tool(metadata, profile)
         logger.debug(
             "Registered tool: %s [server=%s, capability=%s]",
@@ -224,11 +229,9 @@ class ToolRegistry:
         tool_list = list(tools)
         if not tool_list:
             return
+        profiles = {metadata.name: build_semantic_profile(metadata) for metadata in tool_list}
+        self._store(tool_list, profiles)
         for metadata in tool_list:
-            if metadata.name in self._tools:
-                logger.debug("Replacing existing registry entry: %s", metadata.name)
-            self._tools[metadata.name] = metadata
-            self._profiles[metadata.name] = build_semantic_profile(metadata)
             logger.debug(
                 "Registered tool: %s [server=%s, capability=%s]",
                 metadata.name,
@@ -236,6 +239,108 @@ class ToolRegistry:
                 metadata.capability,
             )
         self._semantic_index.index_tools(tool_list, self._profiles)
+
+    def _store(
+        self,
+        tools: Iterable[ToolMetadata],
+        profiles: Mapping[str, SemanticToolProfile],
+        remove: Iterable[str] = (),
+    ) -> None:
+        with self._write_lock:
+            catalog, all_profiles = dict(self._tools), dict(self._profiles)
+            for name in remove:
+                catalog.pop(name, None)
+                all_profiles.pop(name, None)
+            for meta in tools:
+                if meta.server in self._disabled_servers:
+                    meta.enabled = False
+                catalog[meta.name] = meta
+            all_profiles.update(profiles)
+            self._tools, self._profiles = catalog, all_profiles
+
+    def replace_server(
+        self,
+        server: str,
+        named_tools: Iterable[tuple[str, object]],
+        *,
+        capability: str | None = None,
+        exposed: bool = True,
+    ) -> dict[str, object]:
+        """Make ``named_tools`` the server's whole catalog, embedding only what changed.
+
+        ``named_tools`` pairs the name models see with the MCP tool. Returns what was
+        added, changed, removed and skipped, and the scoped names now registered.
+        """
+        before = {meta.name: meta for meta in self._tools.values() if meta.server == server}
+        after: dict[str, ToolMetadata] = {}
+        skipped: list[str] = []
+        for exposed_name, tool in named_tools:
+            try:
+                meta = self._build_mcp_metadata(
+                    server, tool, available=True, enabled=True, capability=capability
+                )
+                if meta.input_schema.get("type", "object") != "object":
+                    raise ToolMetadataError("input schema must describe an object")
+                meta.name = f"{server}__{exposed_name}"
+                meta.exposed = exposed
+                previous = before.get(meta.name)
+                if previous is not None:
+                    meta.enabled = previous.enabled
+                # Built here so that a tool the profiler can't handle only skips itself.
+                build_semantic_profile(meta)
+            except Exception as exc:
+                logger.warning("Skipping unusable tool from '%s': %s", server, exc)
+                skipped.append(exposed_name)
+                continue
+            after[meta.name] = meta
+
+        def content(meta: ToolMetadata) -> tuple:
+            return meta.tool_name, meta.description, meta.input_schema, meta.capability
+
+        added = [name for name in after if name not in before]
+        removed = [name for name in before if name not in after]
+        changed = [name for name in after if name in before and content(before[name]) != content(after[name])]
+
+        self._store(
+            after.values(),
+            {name: build_semantic_profile(meta) for name, meta in after.items()},
+            remove=removed,
+        )
+        # A changed tool loses its old vector first: if embedding fails, it is then
+        # known to be missing and gets retried, instead of matching on stale text.
+        for name in (*removed, *changed):
+            self._semantic_index.remove_tool(name)
+        indexed = self._semantic_index.indexed_tool_names
+        missing = [meta for name, meta in after.items() if name not in indexed]
+        if missing:
+            self._semantic_index.index_tools(missing, self._profiles)
+        self._semantic_index.update_tools_state(
+            [meta for name, meta in after.items() if name in indexed]
+        )
+        return {
+            "names": list(after),
+            "added": len(added),
+            "changed": len(changed),
+            "removed": len(removed),
+            "skipped": skipped,
+            "indexed": len(self._semantic_index.indexed_tool_names & set(after)),
+        }
+
+    def remove_server(self, server: str) -> int:
+        """Forget a server, its tools, their vectors and its on/off setting."""
+        names = [meta.name for meta in self._tools.values() if meta.server == server]
+        with self._write_lock:
+            self._disabled_servers.discard(server)
+            self._store((), {}, remove=names)
+        for name in names:
+            self._semantic_index.remove_tool(name)
+        return len(names)
+
+    def retry_indexing(self) -> None:
+        """Let the next indexing attempt through, even just after an embedding failure."""
+        retry = getattr(self._semantic_index.embedder, "retry_now", None)
+        if retry:
+            retry()
 
     def register_mcp_tool(
         self,
@@ -326,8 +431,7 @@ class ToolRegistry:
     def unregister_tool(self, name: str) -> bool:
         """Remove a tool from the registry and Qdrant index. Returns True if it existed."""
         existed = name in self._tools
-        self._tools.pop(name, None)
-        self._profiles.pop(name, None)
+        self._store((), {}, remove=[name])
         if existed:
             self._semantic_index.remove_tool(name)
             logger.debug("Removed tool: %s", name)
@@ -339,8 +443,9 @@ class ToolRegistry:
 
     def clear(self) -> None:
         """Remove all tools and clear the local QdrantDB vector index."""
-        self._tools.clear()
-        self._profiles.clear()
+        with self._write_lock:
+            self._tools, self._profiles = {}, {}
+            self._disabled_servers.clear()
         self._semantic_index.clear()
 
     # ------------------------------------------------------------------
@@ -372,10 +477,12 @@ class ToolRegistry:
     def set_server_enabled(self, server_name: str, enabled: bool) -> int:
         """Bulk enable/disable all tools belonging to a server."""
         updated: list[ToolMetadata] = []
-        for meta in self._tools.values():
-            if meta.server == server_name:
-                meta.enabled = enabled
-                updated.append(meta)
+        with self._write_lock:
+            (self._disabled_servers.discard if enabled else self._disabled_servers.add)(server_name)
+            for meta in self._tools.values():
+                if meta.server == server_name:
+                    meta.enabled = enabled
+                    updated.append(meta)
         if updated:
             self._semantic_index.update_tools_state(updated)
         logger.info(

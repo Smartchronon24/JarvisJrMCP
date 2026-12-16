@@ -4,7 +4,8 @@ Jarvis MCP Test Harness
 A reusable interactive CLI that connects to one or more MCP servers,
 discovers their tools dynamically, and uses the configured LLM provider as the reasoning layer.
 
-To add a new MCP server later, just add an entry to MCP_SERVERS in config/settings.py.
+Built-in MCP servers are defined in config/settings.py. Others are added from the
+Tools page while Jarvis runs (see mcp_hub and app/mcp_adapter.py).
 """
 
 import asyncio
@@ -13,7 +14,6 @@ import os
 import sys
 import time
 import uuid
-from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Optional
 
@@ -24,9 +24,10 @@ if sys.stderr.encoding and sys.stderr.encoding.lower() != 'utf-8':
     sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 from mcp import types as mcp_types
+from app.mcp_adapter import JarvisHubHost, create_hub
 from app.workspace import FILESYSTEM_SERVER, TERMINAL_SERVER, workspace
 from app.llm import ProviderError, get_model_config, get_provider
 from app.llm.config import provider_requires_api_key
@@ -54,9 +55,9 @@ from config.settings import (
 # e.g.  memory__create_entities
 # ---------------------------------------------------------------------------
 
-def _tool_key(server_name: str, tool_name: str) -> str:
-    """Create a unique tool identifier scoped to a server."""
-    return f"{server_name}__{tool_name}"
+# OpenAI rejects a request with more tools than this. Some fallbacks pass every
+# enabled tool, which goes over the limit once a few more servers are added.
+MAX_TOOLS_PER_REQUEST = 128
 
 
 def _parse_tool_key(tool_key: str):
@@ -139,7 +140,6 @@ class JarvisAgent:
         self.provider = get_provider(model_config.provider)
         self.sessions: dict[str, ClientSession] = {}   # server_name → session
         self.tool_map: dict[str, tuple[str, any]] = {} # scoped_tool_key → (server_name, mcp_tool)
-        self.llm_tools: list[dict] = []                # full provider-formatted tools
         self.enabled_mcps: set[str] = set()            # which servers are currently enabled
         self.state_store = PersistentStateStore(
             os.environ.get("JARVIS_STATE_DB", "data/jarvis_state.db")
@@ -164,7 +164,8 @@ class JarvisAgent:
             self.conversation[0]["content"] = SYSTEM_PROMPT
         self.failed_servers: dict[str, str] = {}
         self._mcp_policy_path = Path(os.environ.get("JARVIS_MCP_POLICY", "data/mcp_policy.json"))
-        self._exit_stack = AsyncExitStack()
+        self.hub_host = JarvisHubHost(self, tool_registry)
+        self.hub = None  # created by connect_servers
         self._cancel_requested = False  # set True to stop current generation
 
         # "auto" by default: only the web server has a UI to answer with. The
@@ -558,7 +559,7 @@ class JarvisAgent:
                 if entry:
                     server_name, mcp_tool = entry
                     active.append(self.provider.format_tool(server_name, mcp_tool))
-            return active or None
+            return active[:MAX_TOOLS_PER_REQUEST] or None
 
         # Extract the last user message (role == "user")
         last_user_msg = next(
@@ -586,7 +587,7 @@ class JarvisAgent:
                 if entry:
                     server_name, mcp_tool = entry
                     active.append(self.provider.format_tool(server_name, mcp_tool))
-            return active or None
+            return active[:MAX_TOOLS_PER_REQUEST] or None
         active = []
         for name in selected_names:
             entry = self.tool_map.get(name)
@@ -601,10 +602,8 @@ class JarvisAgent:
         A capability is usable when at least one of its MCP servers is connected
         and switched on. The reason tells the user what to do about it.
         """
-        from app.agents.multi_agent import CAPABILITY_REGISTRY
-
         unavailable: dict[str, str] = {}
-        for capability, info in CAPABILITY_REGISTRY.items():
+        for capability, info in self.hub_host.capabilities().items():
             servers = info["mcps"]
             if any(server in self.enabled_mcps for server in servers):
                 continue
@@ -623,14 +622,7 @@ class JarvisAgent:
 
     def resolve_capability_tools(self, capabilities: list[str]) -> tuple[set[str], list]:
         """Compatibility helper mirroring the TR-2 orchestrator path."""
-        capability_registry = {
-            "web_research": {"mcps": ["exa", "tavily", "firecrawl"]},
-            "browser_automation": {"mcps": ["playwright"]},
-            "messaging": {"mcps": ["whatsapp"]},
-            "filesystem": {"mcps": ["filesystem"]},
-            "memory": {"mcps": ["memory"]},
-            "terminal": {"mcps": ["terminal"]},
-        }
+        capability_registry = self.hub_host.capabilities()
         resolved_servers: set[str] = set()
         for capability in capabilities:
             if capability in capability_registry:
@@ -645,80 +637,15 @@ class JarvisAgent:
     # ------------------------------------------------------------------
 
     async def connect_servers(self):
-        """Start all configured MCP servers and discover their tools."""
-        await self._exit_stack.__aenter__()
-
-        connected = []
-        failed = []
-
-        for server_name, config in MCP_SERVERS.items():
-            try:
-                server_cwd = config.get("cwd")
-                args = list(config.get("args", []))
-                session_options = {}
-                if server_name == FILESYSTEM_SERVER:
-                    # The workspace is its only folder, from the start and through
-                    # roots afterwards, so a new workspace needs no restart.
-                    args.append(str(workspace.path))
-                    session_options["list_roots_callback"] = self._list_roots
-                elif server_name == TERMINAL_SERVER:
-                    server_cwd = str(workspace.path)
-                if server_cwd:
-                    Path(server_cwd).mkdir(parents=True, exist_ok=True)
-
-                params = StdioServerParameters(
-                    command=config["command"],
-                    args=args,
-                    env=config.get("env"),
-                    cwd=server_cwd,
-                )
-                read, write = await self._exit_stack.enter_async_context(
-                    stdio_client(params)
-                )
-                session = await self._exit_stack.enter_async_context(
-                    ClientSession(read, write, **session_options)
-                )
-                await session.initialize()
-                self.sessions[server_name] = session
-                connected.append(server_name)
-            except Exception as exc:
-                print(f"  [ERROR] Failed to start '{server_name}': {exc}")
-                failed.append(server_name)
-                self.failed_servers[server_name] = str(exc) or type(exc).__name__
-                # TR-1: mark any pre-existing registry entries as unavailable
-                tool_registry.set_server_available(server_name, False)
-
-        # Discover tools from every connected server and populate Qdrant semantic index
-        discovered_mcp_pairs: list[tuple[str, object]] = []
-        for server_name in connected:
-            try:
-                result = await self.sessions[server_name].list_tools()
-                for tool in result.tools:
-                    key = _tool_key(server_name, tool.name)
-                    self.tool_map[key] = (server_name, tool)
-                    self.llm_tools.append(self.provider.format_tool(server_name, tool))
-                    discovered_mcp_pairs.append((server_name, tool))
-            except Exception as exc:
-                print(f"  [ERROR] Failed to list tools for '{server_name}': {exc}")
-
-        if discovered_mcp_pairs:
-            # Embedding is blocking network I/O; keep the event loop responsive.
-            await asyncio.to_thread(
-                tool_registry.register_mcp_tools, discovered_mcp_pairs, available=True
-            )
-
-        # All connected servers are enabled by default
-        self.enabled_mcps = set(connected)
-
-        # Keep what the user switched off switched off across restarts.
-        for server_name in self._disabled_mcps():
-            if server_name in self.enabled_mcps:
-                self.set_mcp_enabled(server_name, False, save=False)
-
-        return connected, failed
+        """Start every built-in and confirmed MCP server and index its tools."""
+        self.hub = create_hub(
+            self.hub_host, MCP_SERVERS, transport=stdio_client, session_factory=ClientSession
+        )
+        return await self.hub.start()
 
     async def shutdown(self):
-        await self._exit_stack.__aexit__(None, None, None)
+        if self.hub is not None:
+            await self.hub.close()
 
     # ------------------------------------------------------------------
     # Bookkeeping / Usage tracking
@@ -1098,7 +1025,7 @@ class JarvisAgent:
           request_complete
           request_error     { error: str }
         """
-        from app.agents.multi_agent import Router, CAPABILITY_REGISTRY, Worker, ROUTER_FAILED
+        from app.agents.multi_agent import Router, Worker, ROUTER_FAILED
         from app.agents.planner import Planner
 
         print("\n" + "="*50)
@@ -1142,7 +1069,8 @@ class JarvisAgent:
         # -----------------------------------------------------------------------
         # Medium 1: Run Router to classify the request
         # -----------------------------------------------------------------------
-        router = Router()
+        capability_registry = self.hub_host.capabilities()
+        router = Router(capabilities=capability_registry)
 
         print(f"\n[ROUTER] Starting")
         print(f"[ROUTER] Model: {router.model}")
@@ -1202,7 +1130,7 @@ class JarvisAgent:
         # -----------------------------------------------------------------------
         # TR-3: Resolve capabilities → Tool Snapshot → Worker tools
         #
-        # Step 1: capability names → server names  (CAPABILITY_REGISTRY, unchanged)
+        # Step 1: capability names → server names  (built-in and installed capabilities)
         # Step 2: Create a ToolSnapshot from the Registry. The registry inherently
         #         filters out disabled tools and disabled servers.
         # Step 3: Map snapshot back to provider-formatted tools using tool_map.
@@ -1215,8 +1143,8 @@ class JarvisAgent:
         requested_caps = decision.get("capabilities", [])
         resolved_servers: set[str] = set()
         for cap in requested_caps:
-            if cap in CAPABILITY_REGISTRY:
-                for mcp in CAPABILITY_REGISTRY[cap]["mcps"]:
+            if cap in capability_registry:
+                for mcp in capability_registry[cap]["mcps"]:
                     resolved_servers.add(mcp)
 
         # TR-3: Create the immutable snapshot representing enabled tools for these servers
@@ -1235,9 +1163,9 @@ class JarvisAgent:
                 tool_registry.search_tools_by_group,
                 search_query,
                 [
-                    CAPABILITY_REGISTRY[cap]["mcps"]
+                    capability_registry[cap]["mcps"]
                     for cap in requested_caps
-                    if cap in CAPABILITY_REGISTRY
+                    if cap in capability_registry
                 ],
                 enabled_only=True,
                 available_only=True,
@@ -1273,7 +1201,7 @@ class JarvisAgent:
             pool.setdefault(name, meta)
         selected_names = with_companions(selected_names, pool)
         snapshot = ToolSnapshot(
-            tools=[pool[name] for name in selected_names if name in pool]
+            tools=[pool[name] for name in selected_names if name in pool][:MAX_TOOLS_PER_REQUEST]
         )
 
         # Boundary: ToolSnapshot -> provider format (using self.tool_map for raw tools)

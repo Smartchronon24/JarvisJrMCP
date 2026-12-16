@@ -24,6 +24,7 @@ import abc
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -544,6 +545,10 @@ class OllamaEmbedder(ToolEmbedder):
                 self._client = Client(timeout=EMBEDDING_TIMEOUT_SECONDS)
         return self._client
 
+    def retry_now(self) -> None:
+        """End the cooldown, because the user asked to try again."""
+        _embedding_outages.pop(self._outage_key, None)
+
     def _embed(self, payload: str | list[str]) -> Any:
         if time.monotonic() < _embedding_outages.get(self._outage_key, 0.0):
             raise EmbeddingUnavailable(f"{self.model} is cooling down after a failure.")
@@ -656,6 +661,8 @@ class QdrantToolIndex:
         self._indexed_names: set[str] = set()
         self._pending_names: set[str] = set()
         self._orphans_pruned = False
+        # Local Qdrant is not thread-safe, and tools can be synced while a search runs.
+        self._lock = threading.RLock()
         self._client = self._init_client(
             qdrant_client=qdrant_client,
             qdrant_path=qdrant_path,
@@ -805,8 +812,9 @@ class QdrantToolIndex:
             for meta, prof, vec in zip(tool_list, resolved_profiles, vectors)
         ]
         try:
-            self._ensure_collection(len(vectors[0]))
-            self._client.upsert(collection_name=self._collection_name, points=points)
+            with self._lock:
+                self._ensure_collection(len(vectors[0]))
+                self._client.upsert(collection_name=self._collection_name, points=points)
         except Exception as exc:
             self._pending_names.update(meta.name for meta in tool_list)
             logger.warning("Could not write %d tool(s) to the Qdrant index: %s", len(tool_list), exc)
@@ -823,12 +831,13 @@ class QdrantToolIndex:
         self._indexed_names.discard(name)
         self._pending_names.discard(name)
         try:
-            if not self._client.collection_exists(self._collection_name):
-                return
-            self._client.delete(
-                collection_name=self._collection_name,
-                points_selector=PointIdsList(points=[_point_id(name)]),
-            )
+            with self._lock:
+                if not self._client.collection_exists(self._collection_name):
+                    return
+                self._client.delete(
+                    collection_name=self._collection_name,
+                    points_selector=PointIdsList(points=[_point_id(name)]),
+                )
         except Exception as exc:
             logger.debug("Failed to delete tool '%s' from Qdrant index: %s", name, exc)
 
@@ -847,24 +856,26 @@ class QdrantToolIndex:
             if meta.name not in self._indexed_names:
                 continue
             try:
-                self._client.set_payload(
-                    collection_name=self._collection_name,
-                    payload={
-                        "enabled": bool(meta.enabled),
-                        "available": bool(meta.available),
-                    },
-                    points=[_point_id(meta.name)],
-                )
+                with self._lock:
+                    self._client.set_payload(
+                        collection_name=self._collection_name,
+                        payload={
+                            "enabled": bool(meta.enabled),
+                            "available": bool(meta.available),
+                        },
+                        points=[_point_id(meta.name)],
+                    )
             except Exception as exc:
                 logger.debug("Failed to update Qdrant payload for '%s': %s", meta.name, exc)
 
     def clear(self) -> None:
         """Remove all indexed vectors and reset the local Qdrant collection."""
-        if self._client.collection_exists(self._collection_name):
-            self._client.delete_collection(self._collection_name)
-        self._vector_size = None
-        self._indexed_names.clear()
-        self._pending_names.clear()
+        with self._lock:
+            if self._client.collection_exists(self._collection_name):
+                self._client.delete_collection(self._collection_name)
+            self._vector_size = None
+            self._indexed_names.clear()
+            self._pending_names.clear()
 
     def set_embedder(
         self,
@@ -970,7 +981,8 @@ class QdrantToolIndex:
             self.ensure_indexed(eligible_tools, registry.semantic_profiles)
             if not self._client.collection_exists(self._collection_name):
                 return []
-            self._prune_orphans({meta.name for meta in registry.get_tools()})
+            with self._lock:
+                self._prune_orphans({meta.name for meta in registry.get_tools()})
         except Exception as exc:
             logger.warning("Could not prepare the Qdrant index for search: %s", exc)
             return []
@@ -1011,14 +1023,15 @@ class QdrantToolIndex:
         qdrant_filter = Filter(must=conditions) if conditions else None
 
         try:
-            response = self._client.query_points(
-                collection_name=self._collection_name,
-                query=query_vector,
-                query_filter=qdrant_filter,
-                limit=limit,
-                score_threshold=self._score_threshold,
-                with_payload=True,
-            )
+            with self._lock:
+                response = self._client.query_points(
+                    collection_name=self._collection_name,
+                    query=query_vector,
+                    query_filter=qdrant_filter,
+                    limit=limit,
+                    score_threshold=self._score_threshold,
+                    with_payload=True,
+                )
         except Exception as exc:
             logger.warning("Qdrant search failed; using deterministic results only: %s", exc)
             return []

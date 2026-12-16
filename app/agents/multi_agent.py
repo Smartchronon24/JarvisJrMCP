@@ -95,14 +95,19 @@ ROUTER_FAILED = {"_router_failed": True}
 # Hard 3: Decision Validator
 # ---------------------------------------------------------------------------
 
-def validate_decision(decision: dict, unavailable: dict[str, str] | None = None) -> dict:
+def validate_decision(
+    decision: dict,
+    unavailable: dict[str, str] | None = None,
+    capabilities: dict[str, dict] | None = None,
+) -> dict:
     """
     Sanitise and validate a Router decision before the Orchestrator uses it.
 
     Rules enforced:
     1. If not a dict, reject entirely → return ROUTER_FAILED.
     2. Fill in any missing required fields with safe defaults.
-    3. Strip unknown capability names (not in CAPABILITY_REGISTRY).
+    3. Strip unknown capability names (not in ``capabilities``, which defaults to
+       the built-in CAPABILITY_REGISTRY).
     4. Strip unknown MCP names in capability lists — not needed here because
        we only use capability names; MCPs come from CAPABILITY_REGISTRY.
     5. Strip capabilities listed in ``unavailable`` (switched off in Settings or
@@ -149,9 +154,10 @@ def validate_decision(decision: dict, unavailable: dict[str, str] | None = None)
         d["worker_instruction"] = ""
 
     # --- Strip unknown capability names (Hard 3) ---
-    unknown_caps = [c for c in d["capabilities"] if c not in CAPABILITY_REGISTRY]
+    known = CAPABILITY_REGISTRY if capabilities is None else capabilities
+    unknown_caps = [c for c in d["capabilities"] if not isinstance(c, str) or c not in known]
     if unknown_caps:
-        d["capabilities"] = [c for c in d["capabilities"] if c in CAPABILITY_REGISTRY]
+        d["capabilities"] = [c for c in d["capabilities"] if isinstance(c, str) and c in known]
         corrections.append(f"stripped unknown capabilities: {unknown_caps}")
 
     # --- Strip capabilities the user switched off or that are not connected ---
@@ -174,7 +180,13 @@ def validate_decision(decision: dict, unavailable: dict[str, str] | None = None)
 # ---------------------------------------------------------------------------
 
 class Router:
-    def __init__(self, model: str | None = None, provider: str | None = None):
+    def __init__(
+        self,
+        model: str | None = None,
+        provider: str | None = None,
+        capabilities: dict[str, dict] | None = None,
+    ):
+        self.capabilities = CAPABILITY_REGISTRY if capabilities is None else capabilities
         config = get_model_config("router")
         self.model = model or config.model
         self.provider = get_provider(provider or config.provider)
@@ -182,9 +194,12 @@ class Router:
     def _build_system_prompt(self, unavailable: dict[str, str] | None = None) -> str:
         unavailable = unavailable or {}
         capabilities_desc = ""
-        for cap, info in CAPABILITY_REGISTRY.items():
+        installed = []
+        for cap, info in self.capabilities.items():
             if cap in unavailable:
                 continue
+            if cap not in CAPABILITY_REGISTRY:
+                installed.append(cap)
             capabilities_desc += f"- {cap}: {info['description']} (MCP servers: {', '.join(info['mcps'])})\n"
         if not capabilities_desc:
             capabilities_desc = "(none: every capability is switched off or not connected)\n"
@@ -201,6 +216,12 @@ class Router:
                 "Do not pretend to do the task.\n"
             )
 
+        installed_rule = (
+            f"- The capabilities {', '.join(installed)} were installed by the user and are available now, "
+            "even if earlier messages say otherwise. Requests matching one of their descriptions MUST "
+            "use action \"delegate\" with that capability.\n"
+            if installed else ""
+        )
         prompt = f"""{canonical_jarvis_context()}
 
 You are the Router for Jarvis.
@@ -224,7 +245,7 @@ STRICT RULES:
 - Use action "delegate" if the request needs any MCP tool, external action, web search, current or time-sensitive information, specialized or deep reasoning, multi-step execution, or if you are uncertain.
 - Any request involving Jarvis memory, including "remember me", "recollect your memory", "use your memory", recalling stored facts, or saving information, MUST use action "delegate" with capability "memory", unless memory is listed under Unavailable Capabilities. Do not answer these from general knowledge or claim that memory is unavailable when it is listed as available.
 - Requests involving WhatsApp, files, websites, messages, rides, or searching MUST also use action "delegate" with the matching capability, unless that capability is listed under Unavailable Capabilities.
-- Never answer a request for latest, current, recent, live, or externally verified information from model knowledge. Delegate it.
+{installed_rule}- Never answer a request for latest, current, recent, live, or externally verified information from model knowledge. Delegate it.
 - For action "respond", set capabilities to [], worker_instruction to "", and put only the user-facing answer in response.
 - For action "delegate", set response to "" and provide the required capability names and worker_instruction.
 - Do not output any markdown code blocks, explanations, or text outside the JSON object. Return ONLY valid JSON.
@@ -317,7 +338,7 @@ Example output:
 
             decision = json.loads(raw_content)
             # Hard 3: validate and sanitise before returning
-            decision = validate_decision(decision, unavailable_capabilities)
+            decision = validate_decision(decision, unavailable_capabilities, self.capabilities)
             return self._enforce_capability_intent(
                 decision, user_message, unavailable_capabilities
             )

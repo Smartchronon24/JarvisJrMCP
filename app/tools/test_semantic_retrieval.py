@@ -714,7 +714,7 @@ def test_startup_connect_servers_populates_qdrant_index_automatically(monkeypatc
         yield (MagicMock(), MagicMock())
 
     @asynccontextmanager
-    async def _fake_client_session(read, write):
+    async def _fake_client_session(read, write, **options):
         srv = current_server[-1]
         session = AsyncMock()
         session.initialize = AsyncMock()
