@@ -78,10 +78,10 @@ User Request → Router → Discovery → Selection → Tool Snapshot → Worker
 ```
 
 * **Router Agent**: Analyzes requests, answers simple queries directly, or delegates complex tasks requiring tools or web research.
-* **Tool Registry (`app/tools/registry.py`)**: Centralized source of truth tracking MCP tool metadata, server origins, capability buckets, and availability states.
-* **Discovery & Selection Engine (`app/tools/discovery.py`, `app/tools/selector.py`)**: Performs semantic and keyword-based tool retrieval to filter candidates deterministically before model invocation.
-* **Immutable Tool Snapshots (`app/tools/models.py`)**: Guarantees workers operate strictly on an isolated, minimal subset of eligible tools for the given task.
-* **Tool Search Evaluation Suite (`app/tools/evaluation.py`)**: Built-in benchmark suite measuring discovery recall, selection precision, and overexposure rates across standard multi-step and ambiguous test cases.
+* **Tool Registry (`jarvismcp/catalog/registry.py`)**: Centralized source of truth tracking MCP tool metadata, server origins, capability buckets, and availability states.
+* **Discovery & Selection Engine (`jarvismcp/retrieval/discovery.py`, `jarvismcp/retrieval/selector.py`)**: Performs semantic and keyword-based tool retrieval to filter candidates deterministically before model invocation.
+* **Immutable Tool Snapshots (`jarvismcp/catalog/models.py`)**: Guarantees workers operate strictly on an isolated, minimal subset of eligible tools for the given task.
+* **Tool Search Evaluation Suite (`jarvismcp/retrieval/evaluation.py`)**: Built-in benchmark suite measuring discovery recall, selection precision, and overexposure rates across standard multi-step and ambiguous test cases.
 
 ### Supported MCP Capabilities
 
@@ -139,10 +139,11 @@ JarvisMCP/
 │   │   ├── runtime.py     # B6 State Machine & Session Orchestrator
 │   │   ├── server.py      # B8 Local Runtime Server
 │   │   └── websocket.py   # B7 WebSocket Runtime Bridge
-│   ├── tools/             # Track A Tool Registry, Discovery, & Selector Engine
+│   ├── tools/             # How Jarvis uses jarvismcp: its registry, selector model, bookkeeping
 │   ├── server.py          # HTTP / SSE server entrypoint
 │   ├── whatsapp_bridge.py # Starts, watches and stops the WhatsApp bridge
 │   └── workspace.py       # Workspace folder and outside-path checks
+├── jarvismcp/             # Standalone package: hub, registry, retrieval, policy, MCP server
 ├── claudex-studio/        # Claudex Studio browser frontend (HTML/CSS/JS + Xterm.js)
 ├── frontend/              # Jarvis web UI (HTML/CSS/JS)
 ├── Implementation_Reports/# Comprehensive design & validation reports (Track A & Track B)
@@ -202,7 +203,7 @@ python -m pytest app/runtime -q
 ### Run Full Application Test Suite
 
 ```bash
-python -m pytest app/ -q
+python -m pytest app/ jarvismcp/ -q
 ```
 
 ### Run Claudex Studio Frontend Tests
@@ -346,6 +347,13 @@ go build -o whatsapp-client.exe .
 
 The bridge's databases use WAL mode with a busy timeout, so reads by the WhatsApp MCP server
 do not fail with `SQLITE_BUSY`.
+
+## JarvisMCP in another harness
+
+`jarvismcp/` is a standalone package. It gives Claude Code, Copilot, OpenCode or any MCP
+client three tools (`list_tools`, `find_tools`, `call_tool`) in front of every server of
+this Jarvis, with the same switches and bookkeeping. Setup and limits are in
+[jarvismcp/README.md](jarvismcp/README.md).
 
 ## Hybrid tool retrieval
 

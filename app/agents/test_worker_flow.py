@@ -13,8 +13,8 @@ from app.agents.multi_agent import Router
 from app.agents.ollama_agent import JarvisAgent
 from app.bookkeeping.service import bookkeeping_service
 from app.tools import tool_registry
-from app.tools.execution import ExecutionResult
-from app.tools.selector import selector
+from jarvismcp.access.execution import ExecutionResult
+from app.tools import selector
 
 TOOL = "demo__send"
 

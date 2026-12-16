@@ -24,9 +24,9 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from app.tools.models import ToolMetadata, ToolSnapshot
-from app.tools.registry import ToolRegistry
-from app.tools.selector import (
+from jarvismcp.catalog.models import ToolMetadata, ToolSnapshot
+from jarvismcp.catalog.registry import ToolRegistry
+from jarvismcp.retrieval.selector import (
     DeterministicToolSelector,
     LLMToolSelector,
     ToolSelectionStrategy,
@@ -148,7 +148,7 @@ class _MockLLMSelector(LLMToolSelector):
         self._mock_response = mock_response
 
     def _select_via_llm(self, request, candidates, limit):
-        from app.tools.selector import _parse_llm_selection
+        from jarvismcp.retrieval.selector import _parse_llm_selection
         valid_names = {meta.name for meta in candidates}
         parsed = _parse_llm_selection(self._mock_response, valid_names)
         if parsed is None:

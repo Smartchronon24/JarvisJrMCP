@@ -10,8 +10,9 @@ be replaced without touching the registry, retrieval or the gateway.
 
 from __future__ import annotations
 
-import re
 from typing import Any, Mapping
+
+from jarvismcp.access.policy import is_read_only as _is_read_only
 
 # Built-in servers are listed tool by tool, because names mislead: mark_messages_read
 # writes, and browser_tabs can close tabs. A tool missing here is refused.
@@ -37,33 +38,10 @@ READ_ONLY_TOOLS: dict[str, frozenset[str]] = {
     }.items()
 }
 
-# For servers the user added: the name must start or end with a reading verb
-# (get_pod, pods_list) and contain no writing one. Anything unclear is refused.
-_READ_FIRST = frozenset("get list read search find describe show view lookup".split())
-_READ_LAST = frozenset("get list search".split())
-_WRITE = frozenset(
-    """add append apply approve archive book buy call cancel clear close commit copy create delete deploy
-    destroy disable download drop edit empty enable evict exec execute forward grant insert install invite
-    kill mark merge modify move order pay post publish purge push put remove rename replace reply reset
-    restart revoke rollback run save scale sell send set share start stop submit sync transfer trigger
-    uninstall update upload write""".split()
-)
-
-
-def _words(name: str) -> list[str]:
-    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name)
-    return re.findall(r"[a-z0-9]+", spaced.lower())
-
 
 def is_read_only(server: str, tool: str, arguments: Mapping[str, Any]) -> bool:
-    if server in READ_ONLY_TOOLS:
-        if server == "playwright" and arguments.get("filename"):
-            return False  # these tools save their output when given a file name
-        return tool in READ_ONLY_TOOLS[server]
-    words = _words(tool)
-    if not words or _WRITE.intersection(words):
-        return False
-    return words[0] in _READ_FIRST or words[-1] in _READ_LAST
+    """Servers the user added are judged by name: see jarvismcp/access/policy.py."""
+    return _is_read_only(server, tool, arguments, READ_ONLY_TOOLS)
 
 
 def coding_agent_policy(meta: Any, arguments: Mapping[str, Any]) -> str | None:

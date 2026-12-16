@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Mapping
+from typing import Any
+
+from jarvismcp.redact import redact_mapping
 
 
 class FailureType(str, Enum):
@@ -34,15 +36,6 @@ def classify_failure(error_type: str | None, message: str = "") -> FailureType:
     if "tool" in value or "mcp" in value:
         return FailureType.TOOL_EXECUTION_FAILURE
     return FailureType.RUNTIME_FAILURE
-
-
-def redact_mapping(value: Mapping[str, Any]) -> dict[str, Any]:
-    """Remove credential-like values before logging or displaying payloads."""
-    sensitive = ("token", "secret", "password", "api_key", "authorization")
-    return {
-        str(key): ("[REDACTED]" if any(part in str(key).lower() for part in sensitive) else item)
-        for key, item in value.items()
-    }
 
 
 class PermissionPolicy:

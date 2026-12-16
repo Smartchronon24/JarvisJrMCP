@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.tools.selector import selector
+from app.tools import selector
 
 
 class SelectionEngine:

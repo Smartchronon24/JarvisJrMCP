@@ -5,7 +5,7 @@ A reusable interactive CLI that connects to one or more MCP servers,
 discovers their tools dynamically, and uses the configured LLM provider as the reasoning layer.
 
 Built-in MCP servers are defined in config/settings.py. Others are added from the
-Tools page while Jarvis runs (see mcp_hub and app/mcp_adapter.py).
+Tools page while Jarvis runs (see jarvismcp.hub and app/mcp_adapter.py).
 """
 
 import asyncio
@@ -32,10 +32,11 @@ from app.workspace import FILESYSTEM_SERVER, TERMINAL_SERVER, workspace
 from app.llm import ProviderError, get_model_config, get_provider
 from app.llm.config import provider_requires_api_key
 from app.tools import tool_registry
-from app.tools.discovery import DiscoveryRequest, tool_discovery
-from app.tools.execution import ExecutionResult, ToolExecutionGateway
-from app.tools.models import ToolSnapshot
-from app.tools.selector import selector, with_companions
+from jarvismcp.retrieval.discovery import DiscoveryRequest, tool_discovery
+from jarvismcp.access.execution import ExecutionResult, ToolExecutionGateway
+from jarvismcp.catalog.models import ToolSnapshot
+from app.tools import selector
+from jarvismcp.retrieval.selector import with_companions
 from app.state import ConversationMessage, PersistentStateStore, SharedSession
 
 # ---------------------------------------------------------------------------

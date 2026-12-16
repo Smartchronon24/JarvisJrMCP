@@ -16,7 +16,7 @@ from mcp.client.stdio import stdio_client
 
 from app.runtime.server import RuntimeServer
 from app.runtime.jarvis_mcp import JarvisMCPConfig
-from app.tools.gateway import JarvisToolGateway
+from jarvismcp.access.gateway import JarvisToolGateway
 from app.runtime.adapters.claude import ClaudeAdapter
 from app.runtime.contract import RuntimeConfig
 

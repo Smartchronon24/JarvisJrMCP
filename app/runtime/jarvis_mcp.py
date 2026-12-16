@@ -29,8 +29,8 @@ from pathlib import Path
 from typing import Optional, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from app.tools.gateway import JarvisToolGateway
-    from app.tools.transport import GatewayTransport
+    from jarvismcp.access.gateway import JarvisToolGateway
+    from jarvismcp.access.transport import GatewayTransport
 
 logger = logging.getLogger("jarvis.runtime.jarvis_mcp")
 

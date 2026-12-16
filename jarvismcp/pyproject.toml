@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jarvismcp"
+version = "0.1.0"
+description = "One MCP server in front of all your MCP servers: add, sync, search and call tools from any harness"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=1.13,<2",
+    "httpx>=0.27.1,<1",
+    "anyio>=4.5",
+    "qdrant-client>=1.19,<2",
+    "ollama>=0.6,<1",
+]
+
+[project.scripts]
+jarvismcp = "jarvismcp.cli:main"
+
+[tool.setuptools]
+# This folder is the package, so it can be copied or installed on its own.
+packages = [
+    "jarvismcp",
+    "jarvismcp.hub",
+    "jarvismcp.catalog",
+    "jarvismcp.retrieval",
+    "jarvismcp.access",
+    "jarvismcp.serve",
+]
+package-dir = { "jarvismcp" = "." }

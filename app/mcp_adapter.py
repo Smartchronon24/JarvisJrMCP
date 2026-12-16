@@ -1,4 +1,4 @@
-"""Connects the standalone ``mcp_hub`` package to Jarvis.
+"""Connects the standalone ``jarvismcp.hub`` package to Jarvis.
 
 The hub decides when a server starts, changes or goes away. This file says what that
 means in Jarvis: the registry and index, the Router's capabilities, execution and
@@ -15,22 +15,15 @@ from typing import Any, AsyncContextManager, Callable
 
 from mcp import StdioServerParameters
 
-from app import native_confirm
 from app.agents.multi_agent import CAPABILITY_REGISTRY
-from app.tools.models import SERVER_CAPABILITY_MAP
 from app.workspace import FILESYSTEM_SERVER, TERMINAL_SERVER, workspace
-from mcp_hub import ConfigStore, Endpoint, McpHub, ServerSpec
-from mcp_hub.connection import renamed
+from jarvismcp import native_confirm
+from jarvismcp.catalog.models import SERVER_CAPABILITY_MAP
+from jarvismcp.hub import ConfigStore, Endpoint, McpHub, ServerSpec
+from jarvismcp.hub.connection import renamed
+from jarvismcp.hub.launch import user_server_params
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-
-# The MCP SDK passes on PATH, the profile folders and little else. These are what npx,
-# uvx and batch files also need on Windows. An added server gets no other variable,
-# so it never sees Jarvis's keys.
-_PASS_THROUGH = (
-    "PATHEXT", "COMSPEC", "WINDIR", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
-    "PROGRAMDATA", "TMP", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-)
 
 # The UI hides tool events from servers with the first three names.
 _RESERVED_NAMES = {"router", "worker", "planner", "jarvis", "general", "constructor"}
@@ -81,13 +74,7 @@ class JarvisHubHost:
             if cwd:
                 Path(cwd).mkdir(parents=True, exist_ok=True)
         else:
-            env = {key: os.environ[key] for key in _PASS_THROUGH if key in os.environ} | dict(spec.env or {})
-            if cwd and not Path(cwd).is_dir():
-                raise ValueError(f"The folder {cwd} does not exist.")
-            if not cwd:
-                folder = _config_file().resolve().parent / "mcp" / spec.name
-                folder.mkdir(parents=True, exist_ok=True)
-                cwd = str(folder)
+            return user_server_params(spec, _config_file()), options
         params = StdioServerParameters(
             command=spec.command, args=args, env=dict(env) if env is not None else None, cwd=cwd
         )
@@ -166,8 +153,13 @@ class JarvisHubHost:
         self.installed[spec.name] = {"description": description, "mcps": [spec.name]}
 
 
+def reserved_names(builtins: dict) -> set[str]:
+    """Names an added server can't have. The standalone server uses the same ones."""
+    return {*builtins, *CAPABILITY_REGISTRY, *SERVER_CAPABILITY_MAP.values(), *_RESERVED_NAMES}
+
+
 def create_hub(host: JarvisHubHost, builtins: dict, **connection_factories: Any) -> McpHub:
-    reserved = {*builtins, *CAPABILITY_REGISTRY, *SERVER_CAPABILITY_MAP.values(), *_RESERVED_NAMES}
+    reserved = reserved_names(builtins)
     return McpHub(
         host,
         ConfigStore(_config_file(), reserved=reserved),

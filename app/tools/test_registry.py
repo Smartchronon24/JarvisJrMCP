@@ -1,10 +1,10 @@
 """
 Tests for Tool Registry A1 Foundation.
 """
-from app.tools.registry import ToolRegistry
-from app.tools.discovery import DiscoveryRequest, ToolDiscovery, DiscoveryResult
-from app.tools.models import ToolMetadata, ToolSnapshot
-from app.tools.selector import selector
+from jarvismcp.catalog.registry import ToolRegistry
+from jarvismcp.retrieval.discovery import DiscoveryRequest, ToolDiscovery, DiscoveryResult
+from jarvismcp.catalog.models import ToolMetadata, ToolSnapshot
+from app.tools import selector
 
 def test_registry_registration_and_identity():
     reg = ToolRegistry()
@@ -233,7 +233,7 @@ def test_discovery_strategy_is_replaceable():
 
 
 def test_selection_restricts_to_discovery_candidates():
-    from app.tools.selector import LLMToolSelector, DeterministicToolSelector
+    from jarvismcp.retrieval.selector import LLMToolSelector, DeterministicToolSelector
 
     reg = build_discovery_registry()
     candidates = reg.search_tools("WhatsApp contact")
@@ -259,7 +259,7 @@ def test_selection_returns_empty_when_no_candidates_are_relevant():
 
 
 def test_selection_respects_discovery_boundary_for_no_tool_tasks():
-    from app.tools.selector import LLMToolSelector, DeterministicToolSelector
+    from jarvismcp.retrieval.selector import LLMToolSelector, DeterministicToolSelector
 
     reg = build_discovery_registry()
     selector = LLMToolSelector(fallback=DeterministicToolSelector())

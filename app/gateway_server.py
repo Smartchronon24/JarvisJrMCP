@@ -20,8 +20,8 @@ from starlette.routing import Route
 
 from app.agents.ollama_agent import JarvisAgent, validate_provider
 from app.gateway_policy import coding_agent_policy
-from app.tools.gateway import JarvisToolGateway, GatewaySearchRequest
-from app.tools.transport import GatewayTransport
+from jarvismcp.access.gateway import JarvisToolGateway, GatewaySearchRequest
+from jarvismcp.access.transport import GatewayTransport
 
 # Global objects – created during startup
 agent: JarvisAgent | None = None

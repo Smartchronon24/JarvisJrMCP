@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.tools import semantic
+from jarvismcp.retrieval import semantic
 
 
 class _OfflineOllamaClient:

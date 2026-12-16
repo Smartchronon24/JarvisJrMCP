@@ -20,10 +20,10 @@ import asyncio
 from types import SimpleNamespace
 
 # Import core Jarvis classes
-from app.tools.gateway import JarvisToolGateway, GatewaySearchRequest
-from app.tools.registry import ToolRegistry
-from app.tools.execution import ExecutionResult
-from app.tools.models import ToolMetadata
+from jarvismcp.access.gateway import JarvisToolGateway, GatewaySearchRequest
+from jarvismcp.catalog.registry import ToolRegistry
+from jarvismcp.access.execution import ExecutionResult
+from jarvismcp.catalog.models import ToolMetadata
 
 
 async def interactive_demo():

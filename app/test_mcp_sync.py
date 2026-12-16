@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 from mcp import StdioServerParameters
 
-from mcp_hub import ConfigStore, McpHub, SpecError, parse_spec
+from jarvismcp.hub import ConfigStore, McpHub, SpecError, parse_spec
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -123,7 +123,7 @@ def write_config(fake_server, **servers):
     fake_server.file.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
 
 
-# -- mcp_hub ----------------------------------------------------------------
+# -- jarvismcp.hub ----------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_add_reads_every_page_and_is_usable_at_once(fake_server):
@@ -330,7 +330,7 @@ def test_confirmation_shows_the_command_and_hides_secrets():
 
 def test_hub_does_not_depend_on_jarvis():
     """Modularity: the package must stay liftable into another harness."""
-    code = ("import sys, mcp_hub; "
+    code = ("import sys, jarvismcp.hub; "
             "print([m for m in sys.modules if m.split('.')[0] in ('app', 'config', 'litellm', 'qdrant_client')])")
     result = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT,
                             capture_output=True, text=True, check=True)
@@ -345,7 +345,7 @@ def _vector(text):
 
 @pytest.fixture
 def jarvis(fake_server, monkeypatch):
-    from app import native_confirm
+    from jarvismcp import native_confirm
     from app.agents import ollama_agent
     from app.tools import ToolRegistry
 
@@ -413,8 +413,8 @@ async def test_switched_off_server_stays_off_through_sync(fake_server, jarvis):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shared", [False, True])
 async def test_coding_agents_see_a_new_server_only_when_shared(fake_server, jarvis, shared):
-    from app.tools.execution import ToolExecutionGateway
-    from app.tools.gateway import GatewaySearchRequest, JarvisToolGateway
+    from jarvismcp.access.execution import ToolExecutionGateway
+    from jarvismcp.access.gateway import GatewaySearchRequest, JarvisToolGateway
 
     agent, registry = jarvis.agent, jarvis.registry
     await agent.connect_servers()

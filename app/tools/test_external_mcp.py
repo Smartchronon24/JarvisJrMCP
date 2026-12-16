@@ -8,10 +8,10 @@ ecosystem without modifying intelligence layers.
 
 from unittest.mock import MagicMock
 
-from app.tools.discovery import DiscoveryRequest, tool_discovery
-from app.tools.models import ToolMetadata
-from app.tools.registry import ToolRegistry
-from app.tools.selector import selector
+from jarvismcp.retrieval.discovery import DiscoveryRequest, tool_discovery
+from jarvismcp.catalog.models import ToolMetadata
+from jarvismcp.catalog.registry import ToolRegistry
+from app.tools import selector
 
 
 def test_external_mcp_tool_registration():
@@ -384,7 +384,7 @@ def test_multiple_external_mcps_can_coexist():
 
 def test_external_mcp_tool_snapshot_inclusion():
     """External MCP tools can be included in a ToolSnapshot."""
-    from app.tools.models import ToolSnapshot
+    from jarvismcp.catalog.models import ToolSnapshot
     
     reg = ToolRegistry()
     
@@ -413,7 +413,7 @@ def test_external_mcp_tool_snapshot_inclusion():
 
 def test_external_mcp_tool_execution_gateway_compatibility():
     """External MCP tools are compatible with the execution gateway interface."""
-    from app.tools.execution import ToolExecutionGateway
+    from jarvismcp.access.execution import ToolExecutionGateway
     from unittest.mock import AsyncMock
     
     reg = ToolRegistry()

@@ -11,8 +11,8 @@ from app.agents import multi_agent, ollama_agent
 from app.agents.multi_agent import CAPABILITY_REGISTRY, Router, validate_decision
 from app.agents.ollama_agent import JarvisAgent
 from app.tools import tool_registry
-from app.tools.registry import ToolRegistry
-from app.tools.semantic import ToolEmbedder
+from jarvismcp.catalog.registry import ToolRegistry
+from jarvismcp.retrieval.semantic import ToolEmbedder
 
 
 OFF = "switched off by the user in Settings"

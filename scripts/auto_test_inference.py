@@ -1,9 +1,9 @@
 import asyncio
 from types import SimpleNamespace
 from app.tools import tool_registry
-from app.tools.models import ToolMetadata
-from app.tools.gateway import JarvisToolGateway, GatewaySearchRequest
-from app.tools.execution import ExecutionResult
+from jarvismcp.catalog.models import ToolMetadata
+from jarvismcp.access.gateway import JarvisToolGateway, GatewaySearchRequest
+from jarvismcp.access.execution import ExecutionResult
 
 # Clear any existing tools in the global registry for a clean test
 for name in list(tool_registry._tools.keys()):

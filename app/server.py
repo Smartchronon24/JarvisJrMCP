@@ -16,8 +16,8 @@ from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
 from sse_starlette.sse import EventSourceResponse
 import uvicorn
-from app.tools.gateway import JarvisToolGateway
-from app.tools.transport import GatewayTransport
+from jarvismcp.access.gateway import JarvisToolGateway
+from jarvismcp.access.transport import GatewayTransport
 
 # Import our JarvisAgent and validation
 from app.agents.ollama_agent import JarvisAgent, validate_provider

@@ -7,7 +7,7 @@ import pytest
 
 from app.gateway_policy import coding_agent_policy, is_read_only
 from app.tools import ToolMetadata, ToolRegistry
-from app.tools.gateway import JarvisToolGateway
+from jarvismcp.access.gateway import JarvisToolGateway
 
 
 @pytest.mark.parametrize("server,tool", [

@@ -9,9 +9,10 @@ import sys
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 sys.path.append(PROJECT_ROOT)
 
-from app.tools.selector import selector, DeterministicToolSelector
+from app.tools import selector
+from jarvismcp.retrieval.selector import DeterministicToolSelector
 from app.tools import tool_registry
-from app.tools.models import ToolMetadata
+from jarvismcp.catalog.models import ToolMetadata
 
 def register_dummy_tools():
     # Clear any existing tools (for a clean test environment)

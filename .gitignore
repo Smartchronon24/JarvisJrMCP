@@ -10,6 +10,7 @@ node_modules/
 **/node_modules/
 dist/
 build/
+*.egg-info/
 
 # Environment files and local secrets
 .env

@@ -44,7 +44,7 @@ from app.runtime.websocket import RuntimeWebSocketBridge
 from app.runtime.jarvis_mcp import JarvisMCPConfig
 from app.agents.context import canonical_jarvis_context
 from app.gateway_policy import coding_agent_policy
-from app.tools.gateway import JarvisToolGateway
+from jarvismcp.access.gateway import JarvisToolGateway
 
 logger = logging.getLogger("jarvis.b8.server")
 

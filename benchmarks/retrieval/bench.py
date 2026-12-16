@@ -12,7 +12,8 @@ from pathlib import Path
 sys.path.insert(0, os.getcwd())
 logging.disable(logging.CRITICAL)
 from app.tools import ToolMetadata, ToolRegistry, DiscoveryRequest
-from app.tools.selector import DeterministicToolSelector, selector as llm_selector
+from app.tools import selector as llm_selector
+from jarvismcp.retrieval.selector import DeterministicToolSelector
 
 label, out = sys.argv[1], sys.argv[2]
 USE_LLM, SCOPED, NO_EMBED = "--llm" in sys.argv, "--scoped" in sys.argv, "--no-embed" in sys.argv

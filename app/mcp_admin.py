@@ -13,7 +13,7 @@ from typing import Any, Callable
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from mcp_hub import SpecError, read_paste
+from jarvismcp.hub import SpecError, read_paste
 
 
 class McpAdmin:

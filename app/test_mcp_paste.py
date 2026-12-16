@@ -11,7 +11,7 @@ from contextlib import nullcontext
 
 import pytest
 
-from mcp_hub import ConfigStore, McpHub, SpecError, parse_spec, read_paste
+from jarvismcp.hub import ConfigStore, McpHub, SpecError, parse_spec, read_paste
 
 URL = "https://127.0.0.1:27124/mcp/"
 AUTH = {"Authorization": "Bearer abc123secret"}
