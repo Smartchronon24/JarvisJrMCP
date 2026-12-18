@@ -55,7 +55,8 @@ been approved case by case. Ask before doing them.
 | Working branch | `jarvismcp-package`, based on `auto-indexer` (`495a321`) and pushed on 2026-12-18 |
 | `c72831f` | Package extraction |
 | `15cedae` | Five harness fixes |
-| Dashboard mode | Committed with these docs. Not merged into `Book_Keeping` |
+| Dashboard mode | `3e3e622`. Replaced by the package's own dashboard |
+| Package dashboard, permissions, built-in Obsidian and WhatsApp (0.2.1) | Committed with these docs. Not merged into `Book_Keeping` |
 | Remote | Public GitHub repository. Nothing private may be committed |
 | The owner's machine | Harness setup at handoff is in the top changelog entry, which stays local. This file is public |
 | Processes already running | A Jarvis app or harness session started before these changes keeps the old Python code until it restarts |
@@ -69,9 +70,10 @@ In the repository folder, on Windows, using `JarvisVenv`:
 | Command | What starts | Ports |
 |---|---|---|
 | `python main.py` | Full Jarvis: chat, agent, Studio, bridge | 8000, 8765, 8080 |
-| `python main.py --dashboard [--port N]` | Tool management and usage only | 8010 by default, and 8080 for the bridge |
+| `python main.py --dashboard [--port N]` | The JarvisMCP dashboard over this repo's servers | 8010 by default, and 8080 for the bridge |
 | `python scripts/jarvismcp_server.py [--writes ask]` | JarvisMCP with this repo's servers. A harness runs this | stdio |
 | `python -m jarvismcp serve` | The standalone package with its own config | stdio |
+| `python -m jarvismcp dashboard` | The dashboard over that config | 8010 |
 
 Ollama on 11434 with `nomic-embed-text` gives semantic search. Without it search is keyword-only.
 
@@ -82,7 +84,7 @@ Three programs use one package. They are separate processes and cooperate only t
 ```mermaid
 flowchart TB
   H["Harness: Copilot, Claude Code, OpenCode"] -->|stdio, 3 tools| L["scripts/jarvismcp_server.py"]
-  B1[Browser] -->|:8010| D["Dashboard mode: app/dashboard.py"]
+  B1[Browser] -->|:8010| D["Dashboard: jarvismcp/dashboard"]
   B2[Browser] -->|:8000| A["Full Jarvis: app/server.py + JarvisAgent"]
 
   L --> P
@@ -138,17 +140,27 @@ Five layers, where 1 to 3 are the product:
 | [catalog/models.py](../jarvismcp/catalog/models.py) | `ToolMetadata`, `ToolSnapshot`, `SERVER_CAPABILITY_MAP` |
 | [catalog/registry.py](../jarvismcp/catalog/registry.py) | The catalog. `replace_server` embeds only what changed |
 | [retrieval/semantic.py](../jarvismcp/retrieval/semantic.py) | Semantic profiles, Ollama embedder, Qdrant index |
+| [retrieval/cache.py](../jarvismcp/retrieval/cache.py) | Keeps profile embeddings on disk between harness sessions |
 | [retrieval/discovery.py](../jarvismcp/retrieval/discovery.py) | Deterministic scoring, hybrid merge, `intent_rules` flag |
 | [retrieval/selector.py](../jarvismcp/retrieval/selector.py) | LLM and deterministic selectors. Not used by harness sessions |
 | [access/policy.py](../jarvismcp/access/policy.py) | Decides whether a tool only reads |
 | [access/switches.py](../jarvismcp/access/switches.py) | The on/off file |
+| [access/permissions.py](../jarvismcp/access/permissions.py) | Allow, Ask or Block per tool. Dashboard and harness sessions, not the chat |
 | [access/execution.py](../jarvismcp/access/execution.py) | The one place tools are called |
 | [access/gateway.py](../jarvismcp/access/gateway.py) | Search and execute behind a policy |
 | [access/transport.py](../jarvismcp/access/transport.py) | Token sessions for the Studio gateway |
 | [serve/runtime.py](../jarvismcp/serve/runtime.py) | One harness session: wiring, file watching, approval, audit |
 | [serve/server.py](../jarvismcp/serve/server.py) | The three MCP tools |
 | [native_confirm.py](../jarvismcp/native_confirm.py) | Windows confirmation window. Other systems answer No |
-| [cli.py](../jarvismcp/cli.py) | `serve`, `add`, `sync`, `remove`, `list` |
+| [cli.py](../jarvismcp/cli.py) | `serve`, `dashboard`, `add`, `sync`, `remove`, `list` |
+| [calllog.py](../jarvismcp/calllog.py) | Call log of the standalone setup |
+| [presets.py](../jarvismcp/presets.py) | Built-in Obsidian and WhatsApp, and the packaged bridge (start, stop, status) |
+| [vendor/whatsapp/](../jarvismcp/vendor/whatsapp/NOTICE.txt) | Copy of the WhatsApp MCP server. The bridge exe in `bin/` is built, not in git |
+| [dashboard/app.py](../jarvismcp/dashboard/app.py) | The dashboard's API and a hub that keeps nothing running. A `Profile` says what it manages |
+| [dashboard/connect.py](../jarvismcp/dashboard/connect.py) | Writes the `jarvismcp` entry into harness settings |
+| [dashboard/admin.py](../jarvismcp/dashboard/admin.py) | `/api/mcp` jobs, also used by the full app |
+| [dashboard/local.py](../jarvismcp/dashboard/local.py) | Host and Origin checks, also used by the full app |
+| [dashboard/static/](../jarvismcp/dashboard/static/app.js) | The page. Plain JavaScript, no build step |
 
 ### Where this repo plugs into it
 
@@ -156,8 +168,8 @@ Five layers, where 1 to 3 are the product:
 |---|---|
 | [scripts/jarvismcp_server.py](../scripts/jarvismcp_server.py) | Launcher for harnesses. Adds built-ins, policy and bookkeeping |
 | [app/harness_profile.py](../app/harness_profile.py) | Files and built-ins that the launcher and dashboard share |
-| [app/dashboard.py](../app/dashboard.py) | Dashboard mode: a small Starlette app and a hub that keeps nothing running |
-| [app/mcp_admin.py](../app/mcp_admin.py) | `/api/mcp` jobs, used by both web servers |
+| [scripts/build_jarvismcp.py](../scripts/build_jarvismcp.py) | Builds the bridge (needs Go) and the wheel to give to others |
+| [app/dashboard.py](../app/dashboard.py) | The dashboard's `Profile` for this repo: built-ins, bookkeeping, quotas, the WhatsApp bridge |
 | [app/mcp_adapter.py](../app/mcp_adapter.py) | What publishing a server means inside full Jarvis |
 | [app/tools/](../app/tools/__init__.py) | Creates full Jarvis's registry and selector |
 | [app/gateway_policy.py](../app/gateway_policy.py) | The read-only tool list for the eight built-ins |
@@ -169,7 +181,7 @@ Five layers, where 1 to 3 are the product:
 |---|---|
 | [main.py](../main.py) | Entry point for both modes |
 | [app/server.py](../app/server.py) | Full app's HTTP and SSE API |
-| [app/usage_api.py](../app/usage_api.py), [app/local_only.py](../app/local_only.py) | Shared by both web servers |
+| [app/usage_api.py](../app/usage_api.py) | The full app's usage API |
 | [app/agents/ollama_agent.py](../app/agents/ollama_agent.py) | `JarvisAgent`. Works with every provider despite the file name |
 | [app/agents/multi_agent.py](../app/agents/multi_agent.py) | Router, capabilities, intent guard, Worker |
 | [app/agents/planner.py](../app/agents/planner.py) | Advisory plan |
@@ -178,10 +190,7 @@ Five layers, where 1 to 3 are the product:
 | [app/workspace.py](../app/workspace.py) | Workspace folder and outside-path checks |
 | [app/whatsapp_bridge.py](../app/whatsapp_bridge.py) | Starts, watches and stops the Go bridge |
 | [app/runtime/](../app/runtime) | Claudex Studio's engine for CLI agents |
-| [frontend/src/](../frontend/src) | One UI for both modes, one JS file per screen |
-
-`dashboard.js` and `dashboard.css` load only in dashboard mode. The server puts
-`data-mode="dashboard"` on `<html>`, and the shared scripts check `appState.dashboard`.
+| [frontend/src/](../frontend/src) | The chat UI, one JS file per screen. The dashboard has its own page |
 
 ### Built-in servers
 
@@ -250,16 +259,24 @@ python -m jarvismcp add --config data\mcp_servers.json
 python -m jarvismcp sync --config data\mcp_servers.json
 ```
 
-### D. Dashboard mode
+### D. The dashboard
 
 1. Checks the port, then serves the page at once.
 2. In the background, starts each switched-on server once to read its tools, then stops it.
    "Ready" means that check passed. It doesn't describe any harness session.
-3. Writes switches and servers to the files. Every server added here is shared with harnesses.
-4. Reads tool calls from `usage.db`, refreshed every 4 seconds while that page is open.
-5. Starts the WhatsApp bridge if WhatsApp is on and none is running, and stops only that one.
+3. Writes switches, permissions and servers to the files, and notices servers added by the CLI.
+   Every server added here is shared with harnesses.
+4. Shows tool calls from the profile's log: `usage.db` here, `<name>.calls.db` standalone.
+5. Connect writes one `jarvismcp` entry into a harness's settings, after a Windows prompt and a backup.
+6. Here, starts the WhatsApp bridge if WhatsApp is on and none is running, and stops only that one.
 
-It has no chat, agent, LLM settings, key endpoints or Studio gateway.
+The standalone dashboard also offers Obsidian and WhatsApp as cards that add ordinary servers.
+Its WhatsApp bridge is separate from this repo's: port 8790, store in `whatsapp/` beside the
+servers file, webhooks off, silent by default, and it keeps running until Stop bridge or a restart.
+
+It has no chat, agent, LLM settings, key endpoints or Studio gateway. Anything that gives a
+harness more (a new server, a looser permission, a connection) is confirmed outside the
+browser, because a browser tool could click the page.
 
 ### E. Full Jarvis chat
 
@@ -299,6 +316,9 @@ There is no RPC between the dashboard and harness sessions. These files are the 
 | `mcp_servers.reserved.json` | Launcher, dashboard, full app | CLI and stores | Built-in names that can't be added |
 | `mcp_servers.restart.json` | Sync, Restart | Harness sessions | A mark per server. A new mark means restart it |
 | `mcp_policy_harness.json` | Dashboard, or by hand | Sessions, dashboard | `{"disabled": ["name"]}` |
+| `mcp_servers.permissions.json` | Dashboard, or by hand. Remove drops Allow entries | Sessions, dashboard | `{"tools": {"server__tool": "allow"}}`, or `ask`, `block`. Loosening on the dashboard needs the Windows prompt |
+| `mcp_servers.calls.db` | Standalone sessions | Standalone dashboard | The call log. This repo uses `bookkeeping/usage.db` instead |
+| `mcp_servers.embeddings.db` | Harness sessions | Harness sessions | Cache of profile vectors. Safe to delete |
 | `mcp_policy.json` | Full app's Settings | Full app | The same format, for the chat only |
 
 Switch file rules:
@@ -403,8 +423,6 @@ The owner asked for these to be documented, not fixed. Ask before changing code 
 | ID | Bug | Cause |
 |---|---|---|
 | B1 | Hand-edit a running server, don't confirm, then switch it off: calls are refused but **its process keeps running** | `apply_switches` skips names in `_waiting`, and `_sync_one` returns before its switch check |
-| B2 | A server added by CLI while the dashboard is open shows as unchecked until Sync | `Dashboard._supervise` watches switches only |
-| B3 | A server removed by CLI stays on an open dashboard until Sync | The same cause |
 | B4 | A server added after a session started works, but isn't named in that session's handshake text or cached tool descriptions | The handshake is built once, and tool descriptions refresh only if the harness re-lists. The `list_tools` tool is correct |
 | B5 | After an unconfirmed hand edit, status says `needs_confirmation` while the old definition still answers calls | An unconfirmed edit leaves the trusted connection running, and the status shows only the edit |
 
@@ -430,7 +448,6 @@ The owner asked for these to be documented, not fixed. Ask before changing code 
 | Low | `app/selection_engine.py` calls the selector with the wrong arguments | Delete it |
 | Low | Built-in edits need a restart | Manifests |
 | Low | Unusual third-party schemas are untested with providers other than OpenAI | Test each provider |
-| Low | Root README says Python 3.10+, the package needs 3.12+ | Align them |
 
 ## 10. Open decisions and next work
 
@@ -459,7 +476,8 @@ git, so open it by path). The top priority is making JarvisMCP usable by other p
 7. Split `JarvisAgent` gradually. The Studio runtime still depends on the global agent.
 
 **Can JarvisMCP be separated?** It is: the package installs and serves without the app. What
-remains in the app by design is the dashboard, bookkeeping, built-in definitions and the agent.
+remains in the app by design is bookkeeping, built-in definitions and the agent.
+B2 and B3 (the dashboard not noticing CLI changes) are fixed by the new dashboard.
 
 ## 11. Where to change what
 
@@ -479,7 +497,8 @@ remains in the app by design is the dashboard, bookkeeping, built-in definitions
 | A role's model | The Settings page, with the owner's approval | Code |
 | How changes are confirmed | `native_confirm.py` or the host's `confirm` | Hub |
 | What Add MCP understands | `hub/paste.py` | UI |
-| Dashboard-only UI | `dashboard.js`, `dashboard.css` | Shared screens, where possible |
+| The dashboard | `jarvismcp/dashboard/`. Repo-only facts go in its `Profile` in `app/dashboard.py` | The chat UI |
+| Connect another harness | `dashboard/connect.py` | Other harnesses' formats |
 | Use it from another program | `HubHost`, `ServeConfig` | Package internals |
 
 ## 12. Testing
@@ -529,4 +548,9 @@ so run from a copy of the repository.
 - **`pytest.ini` at the root matters.** Without it pytest roots at `jarvismcp/` and tests use
   real user data.
 - **`mcp_hub/` at the root is a stale cache folder** from before the package move, not code.
-- **Closing the process that started the WhatsApp bridge stops the bridge** for everyone.
+- **Closing the process that started the WhatsApp bridge stops the bridge** for everyone. The
+  packaged bridge in silent mode is the exception.
+- **`jarvismcp/vendor/whatsapp/` is a copy.** Change `whatsapp-mcp/` first, then copy; a test
+  fails if they differ.
+- **This repo's bridge posts webhooks to port 8769**, where nothing listens, which floods the
+  terminal.

@@ -67,6 +67,8 @@ def serve_config(writes: str) -> ServeConfig:
         approve=approve,
         audit=record,
         embedder=OllamaEmbedder(host=OLLAMA_HOST),
+        permissions_file=harness_profile.permissions_file(),
+        cache_file=harness_profile.embeddings_cache(),
     )
 
 

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent.parent
-SOURCES = [path for path in PACKAGE.rglob("*.py") if not {"tests", "build"} & set(path.relative_to(PACKAGE).parts)]
+SOURCES = [path for path in PACKAGE.rglob("*.py") if not {"tests", "build", "vendor"} & set(path.relative_to(PACKAGE).parts)]
 
 
 def test_nothing_in_the_package_imports_jarvis():

@@ -47,14 +47,6 @@ function mcpResultText(step) {
     return parts.join(', ');
 }
 
-if (document.documentElement.dataset.mode === 'dashboard') {
-    Object.assign(MCP_STEP_TEXT, {
-        waiting: () => 'Reading its tools',
-        indexing: (step) => `Reading ${mcpCount(step.tools, 'tool')}`,
-        switched_off: () => 'Switched off, so not started',
-    });
-}
-
 class McpManager {
     constructor() {
         this.page = document.getElementById('page-tools');
@@ -148,13 +140,6 @@ class McpManager {
         this.picker = this.dialog.querySelector('#mcp-pick');
         this.blanks = this.dialog.querySelector('.mcp-blanks');
         this.resetPaste();
-        if (appState.dashboard) {
-            // Adding here is for the harnesses, so it is always shared (the server makes sure).
-            this.dialog.querySelector('.mcp-check').hidden = true;
-            this.dialog.querySelector('.mcp-check').style.display = 'none';
-            this.form.querySelector('[type="submit"]').insertAdjacentHTML('beforebegin',
-                '<span class="mcp-hint">It will be available to your harnesses.</span>');
-        }
 
         this.dialog.querySelector('.mcp-close-btn').addEventListener('click', () => this.dialog.close());
         this.pasteBox.addEventListener('input', () => {
@@ -424,7 +409,7 @@ class McpManager {
             if (!managed || card.querySelector('.mcp-card-actions')) return;
 
             const name = mcpEscape(server.id);
-            const restartable = ['connected', 'ready', 'failed'].includes(managed.status);
+            const restartable = ['connected', 'failed'].includes(managed.status);
             card.insertAdjacentHTML('beforeend', `
                 <div class="mcp-card-actions">
                     <span>${managed.builtin ? 'Built in' : `Added by you${managed.coding_agents ? ', shared with coding agents' : ''}`}</span>

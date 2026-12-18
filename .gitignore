@@ -41,3 +41,6 @@ Implementation_Reports/
 
 # Claude Code agent worktrees
 .claude/worktrees/
+
+# Built locally and put into the wheel; too large and too opaque for git.
+jarvismcp/vendor/whatsapp/bin/

@@ -122,7 +122,7 @@ class UsageScreen {
         const outcome = this.escape(call.outcome);
         const harness = call.agent === 'external_harness';
         const approval = (harness && { auto: 'Read-only', denied: 'Not allowed' }[call.approval]) || {
-            auto: 'Auto mode', approved: 'Approved by you', denied: 'Denied by you',
+            auto: 'Auto mode', approved: 'Approved by you', denied: 'Denied by you', allowed: 'Always allowed',
             timed_out: 'Not answered in time', cancelled: 'Stopped before it ran',
         }[call.approval] || (call.outcome === 'blocked' ? 'Never offered' : '');
         const problem = {

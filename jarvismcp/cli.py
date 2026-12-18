@@ -14,6 +14,7 @@ from typing import Any
 from mcp import StdioServerParameters
 
 from jarvismcp import __version__, native_confirm
+from jarvismcp.access.permissions import Permissions
 from jarvismcp.hub import ConfigStore, Endpoint, McpHub, ServerSpec, SpecError, read_paste
 from jarvismcp.hub.launch import user_server_params
 
@@ -73,12 +74,26 @@ def _list(store: ConfigStore) -> int:
     return 1 if errors else 0
 
 
+def _command_line(words: list[str]) -> str:
+    """Put back the quotes the shell took off, so an argument with spaces stays one argument."""
+    if len(words) == 1 or words[0].startswith("{"):
+        return " ".join(words)
+    quoted = []
+    for word in words:
+        if any(char.isspace() for char in word):
+            mark = "'" if '"' in word else '"'
+            word = f"{mark}{word}{mark}"
+        quoted.append(word)
+    return " ".join(quoted)
+
+
 async def _change(args: argparse.Namespace, store: ConfigStore) -> int:
     hub = McpHub(_SetupHost(args.config), store)
     try:
         if args.command == "add":
-            if args.text:
-                text = " ".join(args.text)
+            words = args.text[1:] if args.text[:1] == ["--"] else args.text
+            if words:
+                text = _command_line(words)
             else:
                 print("Paste the server's JSON, address or command, then press Ctrl+Z and Enter (Ctrl+D elsewhere).")
                 text = sys.stdin.read()
@@ -107,6 +122,7 @@ async def _change(args: argparse.Namespace, store: ConfigStore) -> int:
             spec = store.load()[0].get(args.name) or ServerSpec(args.name, "")
             if await hub.host.confirm("remove", spec):
                 store.delete(args.name)
+                Permissions(Permissions.beside(args.config)).forget_allowed(args.name)
                 print(f"{args.name}: removed")
                 return 0
             print(f"{args.name}: cancelled")
@@ -145,10 +161,15 @@ def main(argv: list[str] | None = None) -> int:
         "--writes", choices=("refuse", "ask"), default="refuse",
         help="tools that change or send: refuse them, or show a confirmation window for each call",
     )
-    serve.add_argument("--policy", type=Path, help='a JSON file {"disabled": ["server"]}')
+    serve.add_argument("--policy", type=Path, help='a JSON file {"disabled": ["server"]} (default: the dashboard\'s switches)')
+    board = commands.add_parser("dashboard", parents=[common], help="a web page to manage servers and tools and connect harnesses")
+    board.add_argument("--port", type=int, default=8010)
     add = commands.add_parser("add", parents=[common], help="add servers from pasted JSON, an address or a command")
     add.add_argument("--name")
-    add.add_argument("text", nargs="*", help="leave out to paste (keeps keys out of shell history)")
+    add.add_argument(
+        "text", nargs=argparse.REMAINDER,
+        help="a command, address or JSON; leave out to paste (keeps keys out of shell history). Put options before it",
+    )
     commands.add_parser("sync", parents=[common], help="confirm edited servers, test all of them, and restart them in running sessions")
     remove = commands.add_parser("remove", parents=[common], help="forget a server")
     remove.add_argument("name")
@@ -162,7 +183,25 @@ def main(argv: list[str] | None = None) -> int:
         async def approve(text: str) -> bool:
             return await asyncio.to_thread(native_confirm.ask, text, native_confirm.TOOL_CALL_TITLE)
 
-        run(ServeConfig(args.config, policy_file=args.policy, writes=args.writes, approve=approve))
+        from jarvismcp.dashboard.app import Profile
+        from jarvismcp.retrieval.cache import CachedEmbedder
+
+        profile = Profile.standalone(args.config)
+        run(ServeConfig(
+            args.config, policy_file=args.policy or profile.switches_file, writes=args.writes, approve=approve,
+            audit=profile.log.record,
+            permissions_file=Permissions.beside(args.config), cache_file=CachedEmbedder.beside(args.config),
+        ))
+        return 0
+
+    if args.command == "dashboard":
+        from jarvismcp.dashboard.app import Profile, run as run_dashboard
+
+        logging.basicConfig(level=logging.WARNING)
+        try:
+            run_dashboard(Profile.standalone(args.config), args.port)
+        except KeyboardInterrupt:
+            pass
         return 0
 
     logging.basicConfig(level=logging.ERROR)

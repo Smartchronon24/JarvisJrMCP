@@ -24,9 +24,9 @@ python main.py --dashboard              # http://127.0.0.1:8010
 python main.py --dashboard --port 8020
 ```
 
-It has Add, Sync, Remove, a switch per server and the tool calls harnesses made, and no
-chat or model. Harnesses work whether it is open or closed. If it started the WhatsApp
-bridge, closing it stops the bridge.
+That is the [dashboard](#dashboard) over Jarvis's servers, with its bookkeeping and API
+quotas. Its Connect page does what the examples below do by hand. Harnesses work whether it
+is open or closed. If it started the WhatsApp bridge, closing it stops the bridge.
 
 In the examples, replace `C:\path\to\JarvisMCP` with the folder of the repository.
 
@@ -72,6 +72,37 @@ Servers added on the dashboard appear only if they are shared with coding agents
 Adding, removing and switching them reaches running harnesses within seconds.
 Without a switch file, every server is on.
 
+## Dashboard
+
+A web page on this computer only, with no chat and no model. `jarvismcp dashboard`
+(`--port`, `--config`) starts it.
+
+| Page | What it does |
+|---|---|
+| Overview | Calls per day, success rate, most used tools, each recent call with its arguments and result |
+| Servers | Add by pasting JSON, an address or a command. Switch, restart, sync, remove |
+| Tools | Search every tool, and set permissions, one or many at once |
+| Connect | Add JarvisMCP to Claude Code, Copilot CLI, OpenCode or VS Code, or take it out. A block to copy for other apps |
+
+Connect writes one entry named `jarvismcp`. It first asks in a Windows window, and keeps a
+copy of the settings file as `<name>.jarvismcp-backup`. Claude Code is changed through
+`claude mcp`. A file with comments or broken JSON is left alone.
+
+The harness's own model tokens don't appear: JarvisMCP never sees them.
+
+## Built-in servers
+
+The dashboard offers these on its Servers page. Setting one up adds an ordinary server.
+
+- **Obsidian:** paste the key of Obsidian's "Local REST API" plugin, and keep Obsidian open.
+- **WhatsApp:** Windows only. Add it, press Start bridge and scan the QR code shown on its card.
+  With Run silently (the default) the bridge has no window and keeps running until Stop bridge or a
+  restart; untick it for a window. The bridge listens on port 8790. Messages and the login are kept in `whatsapp/` beside
+  the servers file. Start it again after a restart of the computer.
+
+The bridge program isn't in git. `python scripts/build_jarvismcp.py <folder>` (needs Go) builds
+it and the package to give to someone else. Installing from a clone without it leaves WhatsApp out.
+
 ## On its own
 
 The folder is a complete Python project (3.12 or newer) and needs nothing from Jarvis.
@@ -83,17 +114,35 @@ jarvismcp list
 jarvismcp sync         # confirm edited entries, and restart servers whose code you changed
 jarvismcp remove NAME
 jarvismcp serve        # what the harness runs
+jarvismcp dashboard    # the web page above
 ```
 
 `sync` can't see which code changed, so running sessions restart every added server it
 tested. Each keeps working until its replacement answers, and only new or changed tools
 are embedded again. Restarting loses what a server kept in memory.
 
-In the harness, use the command `jarvismcp` with the argument `serve`. Servers are stored
+Connect a harness from the dashboard, or give it the command `jarvismcp` with the argument `serve`. Servers are stored
 in `~/.jarvismcp/mcp_servers.json`. Change that with `--config` or `JARVISMCP_CONFIG`.
+Beside it are the dashboard's switches, the permissions, the call log (`mcp_servers.calls.db`,
+with credential-named arguments redacted but results stored as text) and the embedding cache.
 
 Semantic search needs Ollama and `ollama pull nomic-embed-text`. Without them, search is
 keyword-only. `OLLAMA_HOST` points to another Ollama.
+
+## Giving it to someone else
+
+`python scripts/build_jarvismcp.py <folder>` writes a wheel. On their computer (Windows,
+Python 3.12 or newer), in the folder holding it:
+
+```powershell
+python -m venv env
+env\Scripts\pip install (Get-Item .\jarvismcp-*.whl)
+env\Scripts\jarvismcp dashboard
+```
+
+To remove it: Stop bridge, Disconnect on the Connect page, close the harness and the
+dashboard, unlink the device on the phone, then delete the folder and `~/.jarvismcp`. A silent
+bridge keeps running when the dashboard closes, so stop it first.
 
 ## What it may run
 
@@ -110,6 +159,33 @@ judged from the tool's name, and anything unclear counts as a write. A tool with
 misleading name, such as a `get_` that deletes, would pass, so share only servers you trust.
 
 The policy is enforced here, so allowing `call_tool` in the harness doesn't allow writes.
+
+## Per-tool permissions
+
+Each tool can be set to one of these. A tool that isn't set follows the table above.
+
+| Choice | What happens |
+|---|---|
+| Allow | Runs without asking, even if it writes |
+| Ask | A confirmation window for each call, even if it only reads, with or without `--writes ask` |
+| Block | Refused, and left out of search and tool lists |
+
+Set them on the dashboard, or write `mcp_servers.permissions.json` beside the servers file:
+
+```json
+{"tools": {"notes__create_note": "allow", "whatsapp__send_message": "ask"}}
+```
+
+Changes apply to the next call. On the dashboard, giving a tool more freedom needs a
+confirmation window, because a browser tool could click the page. A damaged file never
+loosens anything. Removing a server forgets its Allow choices and keeps Ask and Block.
+An Allow is by tool name: if a server update changes what that tool does, it stays allowed.
+
+## Faster starts
+
+`jarvismcp serve` and the repository launcher keep tool embeddings in
+`mcp_servers.embeddings.db` beside the servers file. A new session embeds only new or
+changed tools. Searches are not stored. Delete the file after updating the embedding model.
 
 ## Using the parts in your own harness
 

@@ -157,7 +157,7 @@ JarvisMCP/
 
 ### 1. Prerequisites
 
-* **Python 3.10+** (Python 3.14 supported)
+* **Python 3.12+** (Python 3.14 supported)
 * **Node.js** (required: the filesystem, memory, browser, terminal and web search MCP servers run through `npx`)
 * **Go 1.26+** (only to rebuild the WhatsApp bridge; see [WhatsApp bridge](#whatsapp-bridge))
 * **Ollama** with `nomic-embed-text` (for semantic tool search; without it, search falls back to keywords)
@@ -350,13 +350,14 @@ do not fail with `SQLITE_BUSY`.
 
 ## JarvisMCP in another harness
 
-`python main.py --dashboard` serves this website without the chat on http://127.0.0.1:8010
-(`--port` changes it), to add, switch and watch the tools harnesses get. Their switches are
-kept in `data/mcp_policy_harness.json`, apart from the chat's.
+`python main.py --dashboard` serves the JarvisMCP dashboard on http://127.0.0.1:8010
+(`--port` changes it): add servers, set tool permissions, connect a harness and see what was
+called. Its switches are kept in `data/mcp_policy_harness.json`, apart from the chat's.
 
 `jarvismcp/` is a standalone package. It gives Claude Code, Copilot, OpenCode or any MCP
 client three tools (`list_tools`, `find_tools`, `call_tool`) in front of every server of
-this Jarvis, with the same bookkeeping and its own switches. Setup and limits are in
+this Jarvis, with the same bookkeeping and its own switches. It also installs and runs on its
+own (`jarvismcp dashboard`), with Obsidian and WhatsApp built in. Setup and limits are in
 [jarvismcp/README.md](jarvismcp/README.md).
 
 ## Hybrid tool retrieval

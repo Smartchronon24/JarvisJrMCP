@@ -21,13 +21,16 @@ from qdrant_client import QdrantClient
 
 from jarvismcp.access.execution import ExecutionResult, ToolExecutionGateway
 from jarvismcp.access.gateway import GatewaySearchRequest, JarvisToolGateway
+from jarvismcp.access.permissions import Permissions
 from jarvismcp.access.policy import is_read_only
 from jarvismcp.access.switches import Switches
 from jarvismcp.catalog.models import ToolMetadata, guess_capability
 from jarvismcp.catalog.registry import ToolRegistry
 from jarvismcp.hub import ConfigStore, Endpoint, McpHub, ServerSpec, SpecError
 from jarvismcp.hub.launch import user_server_params
+from jarvismcp.retrieval.cache import CachedEmbedder
 from jarvismcp.retrieval.discovery import HybridToolDiscovery
+from jarvismcp.retrieval.semantic import coerce_embedder
 
 logger = logging.getLogger("jarvismcp.serve")
 
@@ -51,6 +54,10 @@ class ServeConfig:
     retry_seconds: float = 60.0
     startup_wait: float = 50.0
     connect_timeout: float = 90.0
+    # The user's choice per tool. See access/permissions.py.
+    permissions_file: Path | None = None
+    # Where embeddings of tool profiles are kept between sessions.
+    cache_file: Path | None = None
 
 
 class _SharedStore(ConfigStore):
@@ -127,10 +134,14 @@ class Runtime:
             raise ValueError('writes="ask" needs a way to ask')
         self.config = config
         # In memory always: Jarvis may be running, and a Qdrant folder allows one process.
-        self.registry = ToolRegistry(embedder=config.embedder, qdrant_client=QdrantClient(":memory:"))
+        embedder = config.embedder
+        if config.cache_file is not None:
+            embedder = CachedEmbedder(coerce_embedder(embedder), config.cache_file)
+        self.registry = ToolRegistry(embedder=embedder, qdrant_client=QdrantClient(":memory:"))
         # The harness's model writes the search, so its meaning isn't guessed again here.
         self.registry.set_discovery_strategy(HybridToolDiscovery(intent_rules=False))
         self.switches = Switches(config.policy_file)
+        self.permissions = Permissions(config.permissions_file)
         self.sessions: dict[str, Any] = {}
         self.tool_map: dict[str, tuple[str, Any]] = {}
         self._store = _SharedStore(config.config_file, reserved={*config.reserved, *config.builtins})
@@ -281,7 +292,7 @@ class Runtime:
 
     def tools(self, server: str) -> list[ToolMetadata]:
         found = self.registry.get_tools(servers=[server], enabled_only=True, available_only=True)
-        return [meta for meta in found if meta.exposed]
+        return [meta for meta in found if meta.exposed and self.permissions.get(meta.name) != "block"]
 
     async def find(self, query: str, server: str | None = None) -> list[dict[str, Any]]:
         self.apply_switches()
@@ -289,7 +300,9 @@ class Runtime:
         request = GatewaySearchRequest(query=query, servers=(server,) if server else ())
         # Embedding is blocking network I/O.
         found = (await asyncio.to_thread(self.gateway.search, request)).tools
-        if named and named.enabled and named.available and named.exposed and server in (None, named.server):
+        found = [tool for tool in found if self.permissions.get(tool["name"]) != "block"]
+        usable = named and named.enabled and named.available and named.exposed
+        if usable and server in (None, named.server) and self.permissions.get(named.name) != "block":
             first = {"name": named.name, "description": named.description, "input_schema": named.input_schema}
             found = [first, *(tool for tool in found if tool["name"] != named.name)]
         return found
@@ -308,10 +321,22 @@ class Runtime:
             result = _error("unknown_tool", f"There is no tool '{name}'. Use find_tools or list_tools for exact names.")
         elif not (meta.exposed and meta.enabled and meta.available):
             result = _error("unavailable_tool", f"'{name}' is switched off, not shared or not connected.")
+        elif self.permissions.get(name) == "block":
+            result = _blocked(name)
         else:
             refusal = None
-            if is_read_only(meta.server, meta.tool_name, arguments, self.config.read_only_tools):
+            level = self.permissions.get(name)
+            if level == "allow":
+                approval = "allowed"
+            elif level == "ask":
+                approval, refusal = await self._approve(meta, arguments)
+            elif is_read_only(meta.server, meta.tool_name, arguments, self.config.read_only_tools):
                 approval = "auto"
+            elif self.config.writes != "ask":
+                approval, refusal = "denied", (
+                    f"'{meta.name}' may change or send something, and this server only allows reading. "
+                    "It was not run. Don't try to get around this: tell the user."
+                )
             else:
                 approval, refusal = await self._approve(meta, arguments)
             if refusal:
@@ -327,11 +352,8 @@ class Runtime:
         return result
 
     async def _approve(self, meta: ToolMetadata, arguments: dict[str, Any]) -> tuple[str, str | None]:
-        if self.config.writes != "ask":
-            return "denied", (
-                f"'{meta.name}' may change or send something, and this server only allows reading. "
-                "It was not run. Don't try to get around this: tell the user."
-            )
+        if self.config.approve is None:
+            return "denied", f"'{meta.name}' needs the user's approval and there is no way to ask, so it was not run."
         shown = _visible(json.dumps(arguments, indent=1, ensure_ascii=False))
         if len(shown) > MAX_APPROVAL_CHARS:
             return "denied", "The arguments are too long to show for approval, so it was not run."
@@ -351,6 +373,8 @@ class Runtime:
             current = self.registry.get_tool(name)
             if current is None or (approved and self._identity(current) != before):
                 return _error("not_approved", "The tool changed or went away, so it was not run.")
+            if self.permissions.get(name) == "block":
+                return _blocked(name)
             result = await self.gateway.execute(name, arguments)
         if result.status == "invalid_arguments":
             # The model can correct itself without another search.
@@ -386,6 +410,10 @@ class Runtime:
 
 def _error(status: str, message: str) -> ExecutionResult:
     return ExecutionResult.from_error(status=status, error_type=status, message=message, retryable=False)
+
+
+def _blocked(name: str) -> ExecutionResult:
+    return _error("forbidden", f"The user has blocked '{name}'. Don't try to get around this: tell the user.")
 
 
 def _visible(text: str) -> str:

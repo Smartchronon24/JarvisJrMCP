@@ -34,24 +34,15 @@ class ToolsScreen {
         const toolList = tools.length
             ? tools.map((t) => `<li>${escape(t)}</li>`).join('')
             : '<li class="tool-chip-empty">No tools reported.</li>';
-        let state = !server.connected ? 'disconnected' : enabled ? '' : 'off';
+        const state = !server.connected ? 'disconnected' : enabled ? '' : 'off';
         const problem = {
             invalid: 'Invalid settings',
             needs_confirmation: 'Needs confirmation',
             failed: 'Not running',
         }[server.managed?.status];
-        let label = !server.connected
+        const label = !server.connected
             ? problem || (server.error ? 'Failed to start' : 'Not connected')
             : enabled ? 'Connected' : 'Turned off';
-        if (appState.dashboard) {
-            const managed = server.managed;
-            if (!enabled) [state, label] = ['off', 'Switched off'];
-            else if (managed && !managed.builtin && !managed.coding_agents) [state, label] = ['off', 'Not shared'];
-            else if (managed?.status === 'ready') label = 'Ready';
-            else if (!managed || managed.status === 'switched_off' || (managed.status === 'failed' && !server.error)) {
-                label = 'Checking…';
-            }
-        }
         const note = server.error || server.warning;
 
         return `

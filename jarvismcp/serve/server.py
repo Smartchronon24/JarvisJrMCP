@@ -85,7 +85,9 @@ def _tools(runtime: Runtime) -> list[types.Tool]:
                 "Run one tool returned by find_tools or list_tools. "
                 + ("Tools that change or send something wait for the user's approval on their screen."
                    if runtime.config.writes == "ask"
-                   else "Only tools that read are allowed. Anything else is refused.")
+                   else "Tools that read are allowed. Anything else is refused.")
+                + (" The user can allow, block or require approval for single tools."
+                   if runtime.config.permissions_file else "")
             ),
             inputSchema={
                 "type": "object",

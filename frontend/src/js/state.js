@@ -11,10 +11,6 @@ class AppState {
         this.workerPlans = [];
         this.mcpServers = [...mockMcpServers];
         this.mcpConfigError = null;
-        // The JarvisMCP dashboard is this website without the chat (dashboard.js).
-        this.dashboard = document.documentElement.dataset.mode === 'dashboard';
-        this.switches = null;
-        this.policy = null;
         this.settings = JSON.parse(JSON.stringify(mockSettings));
         this.currentPage = 'home';
         this.isStreaming = false;
@@ -242,7 +238,6 @@ class AppState {
     }
 
     async loadBackendData() {
-        if (this.dashboard) return this.refreshMcpStatus();
         try {
             // Load messages
             const msgsRes = await fetch('/api/messages');
@@ -275,18 +270,9 @@ class AppState {
                 const managed = new Map(mcp.servers.map(server => [server.id, server]));
                 const policyRes = await fetch('/api/settings/mcp', { cache: 'no-store' });
                 const policy = policyRes.ok ? await policyRes.json() : null;
-                // The dashboard asks every few seconds. Redrawing the same thing would lose focus.
-                const snapshot = JSON.stringify([status, mcp.servers, mcp.config_error, policy]);
-                if (this.dashboard && snapshot === this.snapshot) return;
-                this.snapshot = snapshot;
-                this.switches = status.switches || null;
-                this.policy = policy;
                 this.mcpConfigError = mcp.config_error || null;
                 const known = new Set(mockMcpServers.map(server => server.id));
-                const backendIds = [
-                    ...status.mcp_servers.map(s => s.id), ...Object.keys(failed), ...managed.keys(),
-                    ...(this.dashboard && policy ? Object.keys(policy) : []),
-                ];
+                const backendIds = [...status.mcp_servers.map(s => s.id), ...Object.keys(failed), ...managed.keys()];
                 const extra = [...new Set(backendIds)]
                     .filter(id => !known.has(id))
                     .map(id => ({ id, name: id, description: managed.get(id)?.description || 'MCP server', icon: '🔧' }));

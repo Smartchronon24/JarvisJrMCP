@@ -360,20 +360,21 @@ class BookkeepingService:
         except Exception as e:
             logger.error(f"[BOOKKEEPING] Failed to record tool call: {e}")
 
-    def get_tool_calls(self, outcome: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
-        """Recent tool calls, newest first, optionally only one outcome."""
+    def get_tool_calls(
+        self, outcome: Optional[str] = None, limit: int = 100, agent: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Recent tool calls, newest first, optionally only one outcome or one caller."""
         try:
             limit = max(1, min(int(limit), 500))
             with self._get_connection() as conn:
                 columns = """id, timestamp, call_id, agent, server, tool, arguments, approval,
                              outcome, error_type, detail, result_chars, wait_ms, duration_ms"""
-                if outcome:
-                    rows = conn.execute(
-                        f"SELECT {columns} FROM tool_calls WHERE outcome = ? ORDER BY id DESC LIMIT ?;",
-                        (outcome, limit),
-                    )
-                else:
-                    rows = conn.execute(f"SELECT {columns} FROM tool_calls ORDER BY id DESC LIMIT ?;", (limit,))
+                wanted = {name: value for name, value in (("outcome", outcome), ("agent", agent)) if value}
+                where = f" WHERE {' AND '.join(f'{name} = ?' for name in wanted)}" if wanted else ""
+                rows = conn.execute(
+                    f"SELECT {columns} FROM tool_calls{where} ORDER BY id DESC LIMIT ?;",
+                    (*wanted.values(), limit),
+                )
                 return [dict(r) for r in rows.fetchall()]
         except Exception as e:
             logger.error(f"[BOOKKEEPING] Failed to get tool calls: {e}")

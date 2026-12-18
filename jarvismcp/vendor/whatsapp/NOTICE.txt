@@ -1,0 +1,8 @@
+WhatsApp MCP server and bridge
+From https://github.com/verygoodplugins/whatsapp-mcp, a fork of
+https://github.com/lharries/whatsapp-mcp. MIT licence, in LICENSE.
+
+bin/whatsapp-bridge.exe is built from that project's whatsapp-bridge folder. It includes
+Go libraries under their own licences, among them whatsmeow (Mozilla Public License 2.0,
+source at https://github.com/tulir/whatsmeow). Their versions are listed in go.mod of
+https://github.com/Smartchronon24/JarvisJrMCP under whatsapp-mcp/whatsapp-bridge.
