@@ -32,7 +32,7 @@ class SettingsScreen {
         this.setupToggleSwitches();
         this.renderMcpToggles();
         this.loadSettings();
-        this.loadLlmSettings();
+        if (!appState.dashboard) this.loadLlmSettings();
 
         appState.on('mcp_status_changed', () => this.renderMcpToggles());
         appState.on('mcp_toggled', () => this.renderMcpToggles());

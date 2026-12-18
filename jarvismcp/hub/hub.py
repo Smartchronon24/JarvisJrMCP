@@ -50,6 +50,7 @@ class McpHub:
         builtins: Mapping[str, Mapping[str, Any]] | None = None,
         *,
         enabled: Callable[[str], bool] = lambda name: True,
+        keep_running: bool = True,
         connect_timeout: float = 90.0,
         list_timeout: float = 20.0,
         transport: Callable[..., Any] = stdio_client,
@@ -62,6 +63,9 @@ class McpHub:
         self.config_error: str | None = None
         self.report: dict[str, dict[str, Any]] = {}  # progress of the latest operation
         self._enabled = enabled
+        # False for a program that only manages servers: each runs just long enough to list its tools.
+        self._keep_running = keep_running
+        self._listed: set[str] = set()
         self._builtins = {
             name: ServerSpec.from_builtin(name, config) for name, config in (builtins or {}).items()
         }
@@ -95,6 +99,8 @@ class McpHub:
                 status, error = "switched_off", None
             elif connection is not None and connection.alive:
                 status, error = "connected", self._errors.get(name)
+            elif name in self._listed:
+                status, error = "ready", None
             else:
                 status, error = "failed", self._errors.get(name)
             if shadowing and not error:
@@ -138,8 +144,9 @@ class McpHub:
             for spec in specs:
                 self._known[spec.name] = spec
                 await self._safely(spec, self._replace_if_on(spec))
-            connected = [spec.name for spec in specs if spec.name in self._connections]
-            failed = [spec.name for spec in specs if spec.name not in {*self._connections, *self._off}]
+            working = {*self._connections, *self._listed}
+            connected = [spec.name for spec in specs if spec.name in working]
+            failed = [spec.name for spec in specs if spec.name not in {*working, *self._off}]
             self.report = {}
             return connected, failed
 
@@ -292,6 +299,7 @@ class McpHub:
         name, error = spec.name, spec.redact(message)
         logger.warning("MCP %s failed: %s", name, error)
         self._errors[name] = error
+        self._listed.discard(name)
         self._step(name, "failed", error=error)
         if trusted and name not in self._connections:
             self._known[name] = spec
@@ -307,6 +315,7 @@ class McpHub:
 
     async def _park(self, spec: ServerSpec) -> None:
         self._off.add(spec.name)
+        self._listed.discard(spec.name)
         self._known[spec.name] = spec
         self._errors.pop(spec.name, None)
         await self._drop(spec, "Switched off.")
@@ -355,7 +364,10 @@ class McpHub:
             self._step(name, "indexing", tools=len(tools))
             result = await self.host.publish(spec, connection.session, name_tools(name, tools))
             previous = self._connections.get(name)
-            self._connections[name] = connection
+            if self._keep_running:
+                self._connections[name] = connection
+            else:
+                self._listed.add(name)  # whoever opened the connection closes it
             self._known[name] = spec
             self._errors.pop(name, None)
             if previous is not None and previous is not connection:
@@ -377,6 +389,7 @@ class McpHub:
             self._known.pop(name, None)
             self._errors.pop(name, None)
             self._off.discard(name)
+            self._listed.discard(name)
             if connection is not None:
                 await connection.close()
         self._step(name, "removed")

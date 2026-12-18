@@ -15,8 +15,18 @@ LLM calls. Rules do write a short profile of each tool, which is what gets embed
 
 ## With Jarvis's servers
 
-`scripts/jarvismcp_server.py` uses the same servers, dashboard switches, workspace and
-bookkeeping as Jarvis. The dashboard can be open or closed.
+`scripts/jarvismcp_server.py` uses the same servers, workspace and bookkeeping as Jarvis.
+Its switches are its own, in `data/mcp_policy_harness.json` (or `JARVIS_MCP_POLICY`).
+To manage it on a web page, run this in the repository folder:
+
+```powershell
+python main.py --dashboard              # http://127.0.0.1:8010
+python main.py --dashboard --port 8020
+```
+
+It has Add, Sync, Remove, a switch per server and the tool calls harnesses made, and no
+chat or model. Harnesses work whether it is open or closed. If it started the WhatsApp
+bridge, closing it stops the bridge.
 
 In the examples, replace `C:\path\to\JarvisMCP` with the folder of the repository.
 

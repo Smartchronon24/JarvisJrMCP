@@ -1,17 +1,17 @@
-"""JarvisMCP for another harness, with this Jarvis's servers, switches and bookkeeping.
+"""JarvisMCP for another harness, with this Jarvis's servers and bookkeeping.
 
 Put this in the harness's MCP configuration (see jarvismcp/README.md):
 
     <repo>/JarvisVenv/Scripts/python.exe <repo>/scripts/jarvismcp_server.py [--writes ask]
 
-The dashboard doesn't need to be running. What it changes is picked up while this runs.
+The dashboard (python main.py --dashboard) has this server's switches. It doesn't need
+to be running, and what it changes is picked up while this runs.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -24,9 +24,8 @@ if str(ROOT) not in sys.path:
 with redirect_stdout(sys.stderr):
     from app.bookkeeping.service import bookkeeping_service
     from app.gateway_policy import READ_ONLY_TOOLS
-    from app.mcp_adapter import reserved_names
-    from app.workspace import FILESYSTEM_SERVER, TERMINAL_SERVER, workspace
-    from config.settings import MCP_SERVERS, OLLAMA_HOST
+    from app import harness_profile
+    from config.settings import OLLAMA_HOST
     from jarvismcp import native_confirm
     from jarvismcp.hub import ConfigStore
     from jarvismcp.retrieval.semantic import OllamaEmbedder
@@ -34,15 +33,6 @@ with redirect_stdout(sys.stderr):
     from jarvismcp.serve.server import run
 
 _METERED = ("exa", "tavily", "firecrawl")
-
-
-def builtins() -> dict[str, dict]:
-    servers = {name: dict(config) for name, config in MCP_SERVERS.items()}
-    if FILESYSTEM_SERVER in servers:
-        servers[FILESYSTEM_SERVER]["args"] = [*servers[FILESYSTEM_SERVER]["args"], str(workspace.path)]
-    if TERMINAL_SERVER in servers:
-        servers[TERMINAL_SERVER]["cwd"] = str(workspace.path)
-    return servers
 
 
 def record(call: dict) -> None:
@@ -66,18 +56,12 @@ async def approve(text: str) -> bool:
     return await asyncio.to_thread(native_confirm.ask, text, native_confirm.TOOL_CALL_TITLE)
 
 
-def _state_path(variable: str, default: str) -> Path:
-    # A harness starts this in its own folder, so relative paths mean this repository.
-    path = Path(os.environ.get(variable, default))
-    return path if path.is_absolute() else ROOT / path
-
-
 def serve_config(writes: str) -> ServeConfig:
     return ServeConfig(
-        config_file=_state_path("JARVIS_MCP_SERVERS_FILE", "data/mcp_servers.json"),
-        policy_file=_state_path("JARVIS_MCP_POLICY", "data/mcp_policy.json"),
-        builtins=builtins(),
-        reserved=frozenset(reserved_names(MCP_SERVERS)),
+        config_file=harness_profile.servers_file(),
+        policy_file=harness_profile.switches_file(),
+        builtins=harness_profile.builtins(),
+        reserved=harness_profile.reserved(),
         read_only_tools=READ_ONLY_TOOLS,
         writes=writes,
         approve=approve,

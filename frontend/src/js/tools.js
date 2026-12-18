@@ -16,9 +16,15 @@ class ToolsScreen {
     renderTools() {
         const mcpServers = appState.mcpServers;
 
+        // Redrawn while being read: keep open tool lists open, and the focus where it was.
+        const open = new Set([...this.toolsGrid.querySelectorAll('.tool-details[open]')]
+            .map((node) => node.closest('[data-server-id]').dataset.serverId));
         this.toolsGrid.innerHTML = mcpServers
             .map((server) => this.createToolCard(server))
             .join('');
+        this.toolsGrid.querySelectorAll('[data-server-id]').forEach((card) => {
+            if (open.has(card.dataset.serverId)) card.querySelector('.tool-details').open = true;
+        });
     }
 
     createToolCard(server) {
@@ -28,15 +34,24 @@ class ToolsScreen {
         const toolList = tools.length
             ? tools.map((t) => `<li>${escape(t)}</li>`).join('')
             : '<li class="tool-chip-empty">No tools reported.</li>';
-        const state = !server.connected ? 'disconnected' : enabled ? '' : 'off';
+        let state = !server.connected ? 'disconnected' : enabled ? '' : 'off';
         const problem = {
             invalid: 'Invalid settings',
             needs_confirmation: 'Needs confirmation',
             failed: 'Not running',
         }[server.managed?.status];
-        const label = !server.connected
+        let label = !server.connected
             ? problem || (server.error ? 'Failed to start' : 'Not connected')
             : enabled ? 'Connected' : 'Turned off';
+        if (appState.dashboard) {
+            const managed = server.managed;
+            if (!enabled) [state, label] = ['off', 'Switched off'];
+            else if (managed && !managed.builtin && !managed.coding_agents) [state, label] = ['off', 'Not shared'];
+            else if (managed?.status === 'ready') label = 'Ready';
+            else if (!managed || managed.status === 'switched_off' || (managed.status === 'failed' && !server.error)) {
+                label = 'Checking…';
+            }
+        }
         const note = server.error || server.warning;
 
         return `

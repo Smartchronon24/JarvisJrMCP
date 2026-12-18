@@ -15,7 +15,7 @@ Jarvis combines a capability-based multi-agent system with a provider-neutral CL
 
 ## Architecture
 
-For the detailed architecture, the separation analysis and the roadmap, see
+For how the system works, the known bugs and the next steps (start here if you are an agent), see
 [docs/JARVISMCP_ARCHITECTURE.md](docs/JARVISMCP_ARCHITECTURE.md).
 
 ```mermaid
@@ -350,9 +350,13 @@ do not fail with `SQLITE_BUSY`.
 
 ## JarvisMCP in another harness
 
+`python main.py --dashboard` serves this website without the chat on http://127.0.0.1:8010
+(`--port` changes it), to add, switch and watch the tools harnesses get. Their switches are
+kept in `data/mcp_policy_harness.json`, apart from the chat's.
+
 `jarvismcp/` is a standalone package. It gives Claude Code, Copilot, OpenCode or any MCP
 client three tools (`list_tools`, `find_tools`, `call_tool`) in front of every server of
-this Jarvis, with the same switches and bookkeeping. Setup and limits are in
+this Jarvis, with the same bookkeeping and its own switches. Setup and limits are in
 [jarvismcp/README.md](jarvismcp/README.md).
 
 ## Hybrid tool retrieval

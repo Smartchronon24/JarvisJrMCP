@@ -66,6 +66,7 @@ Jarvis's implementation is `app/mcp_adapter.py`.
 - An unreadable config file removes nothing.
 - One failing or hanging server doesn't stop the others.
 - A server that `enabled(name)` rejects isn't started. `apply_switches()` starts or stops it later.
+- With `keep_running=False` a server runs only while its tools are read (for a UI that just manages servers).
 - An added entry can't take the place of a built-in with the same name.
 - Operations run one at a time.
 

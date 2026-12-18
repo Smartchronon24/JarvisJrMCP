@@ -1,16 +1,25 @@
+import argparse
 import asyncio
 import atexit
 import os
 import threading
 
 from app import whatsapp_bridge
-from app.runtime.server import run_server
 
 # Run from the project folder whatever directory Jarvis was started from:
 # data/, config files and the MCP servers use paths relative to it.
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
 atexit.register(whatsapp_bridge.stop)
+
+DASHBOARD_PORT = 8010
+
+
+async def run_server(**options):
+    # Imported when used: the dashboard doesn't need it.
+    from app.runtime.server import run_server as serve_runtime
+
+    await serve_runtime(**options)
 
 
 def start_runtime_server():
@@ -45,5 +54,26 @@ def main():
         whatsapp_bridge.stop()
 
 
+def cli():
+    parser = argparse.ArgumentParser(description="Jarvis")
+    parser.add_argument(
+        "--dashboard", action="store_true",
+        help="only the website for managing JarvisMCP: no chat, agent or model",
+    )
+    parser.add_argument("--port", type=int, help=f"the dashboard's port (default {DASHBOARD_PORT})")
+    args = parser.parse_args()
+    if not args.dashboard:
+        if args.port is not None:
+            parser.error("--port is for --dashboard")
+        main()
+        return
+    from app import dashboard
+
+    try:
+        dashboard.run(args.port or DASHBOARD_PORT)
+    except KeyboardInterrupt:
+        print("\nExiting...")
+
+
 if __name__ == "__main__":
-    main()
+    cli()

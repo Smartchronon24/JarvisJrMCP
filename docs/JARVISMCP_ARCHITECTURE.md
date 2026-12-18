@@ -1,347 +1,532 @@
-# JarvisMCP architecture
+# JarvisMCP: how the system works
 
-State of the `jarvismcp-package` branch, December 2026. Layers 1 to 3 are now the `jarvismcp` package.
+For the next agent (or person) working on this repository. It describes the **working tree** of
+the `jarvismcp-package` branch on 2026-12-16, which is ahead of the last commit.
 
-1. [The big picture](#1-the-big-picture)
-2. [Components](#2-components)
-3. [Flows](#3-flows)
-4. [Hybrid retrieval in detail](#4-hybrid-retrieval-in-detail)
-5. [State and trust boundaries](#5-state-and-trust-boundaries)
-6. [Can JarvisMCP be separated?](#6-can-jarvismcp-be-separated)
-7. [Known problems](#7-known-problems)
-8. [Suggested order of work](#8-suggested-order-of-work)
-9. [Where to change what](#9-where-to-change-what)
+- What changed, when and how it was tested: `Implementation_Reports/CHANGELOG.md`. Git ignores
+  that folder, so search tools skip it and a fresh clone doesn't have it. Open it by path.
+- Package usage: [jarvismcp/README.md](../jarvismcp/README.md).
+  Hub contract: [jarvismcp/hub/README.md](../jarvismcp/hub/README.md).
 
-## 1. The big picture
+Contents
 
-JarvisMCP is five layers. Two different "brains" share the lower three.
+1. [Start here](#1-start-here)
+2. [The big picture](#2-the-big-picture)
+3. [Code map](#3-code-map)
+4. [Flows](#4-flows)
+5. [How processes cooperate](#5-how-processes-cooperate)
+6. [Retrieval](#6-retrieval)
+7. [State and configuration](#7-state-and-configuration)
+8. [Safety model](#8-safety-model)
+9. [Known bugs and risks](#9-known-bugs-and-risks)
+10. [Open decisions and next work](#10-open-decisions-and-next-work)
+11. [Where to change what](#11-where-to-change-what)
+12. [Testing](#12-testing)
+13. [Pitfalls](#13-pitfalls)
+
+## 1. Start here
+
+### What the project is for
+
+A personal assistant (messages, rides, finance later) with three aims: switch models easily,
+add and remove tools easily, and be reachable from anywhere. **The current focus is tools.**
+JarvisMCP is the part meant to outlive the rest: one MCP server that stands in front of any
+number of MCP servers, so any harness gets hundreds of tools without tool dilution.
+
+### The owner's standing requirements
+
+| Requirement | What it means in practice |
+|---|---|
+| Planner, Router, Worker and tool selector use `gpt-6-luna` because it is cheap. Don't change that | Leave model defaults and `data/llm_config.json` alone |
+| JarvisMCP is a separate, modular component | `jarvismcp/` never imports `app/` or `config/`. A test enforces it |
+| No hand-written logic that works out what a prompt means | Don't fix retrieval by adding intent rules |
+| Keep the dashboard and bookkeeping | Don't delete them while separating the package |
+| The harness dashboard needs no chat | `python main.py --dashboard` has none |
+| Adding, removing and updating tools is easy, from a UI, without restarts | Any change here has to keep working in sessions that are already open |
+
+Committing, pushing, paid API calls and changes to the owner's harness configuration have each
+been approved case by case. Ask before doing them.
+
+### State at handoff
+
+| Item | State |
+|---|---|
+| Default branch | `Book_Keeping` |
+| Working branch | `jarvismcp-package`, based on `auto-indexer` (`495a321`) and pushed on 2026-12-18 |
+| `c72831f` | Package extraction |
+| `15cedae` | Five harness fixes |
+| Dashboard mode | Committed with these docs. Not merged into `Book_Keeping` |
+| Remote | Public GitHub repository. Nothing private may be committed |
+| The owner's machine | Harness setup at handoff is in the top changelog entry, which stays local. This file is public |
+| Processes already running | A Jarvis app or harness session started before these changes keeps the old Python code until it restarts |
+
+Check `git status` and `git log` before trusting this table.
+
+### Run it
+
+In the repository folder, on Windows, using `JarvisVenv`:
+
+| Command | What starts | Ports |
+|---|---|---|
+| `python main.py` | Full Jarvis: chat, agent, Studio, bridge | 8000, 8765, 8080 |
+| `python main.py --dashboard [--port N]` | Tool management and usage only | 8010 by default, and 8080 for the bridge |
+| `python scripts/jarvismcp_server.py [--writes ask]` | JarvisMCP with this repo's servers. A harness runs this | stdio |
+| `python -m jarvismcp serve` | The standalone package with its own config | stdio |
+
+Ollama on 11434 with `nomic-embed-text` gives semantic search. Without it search is keyword-only.
+
+## 2. The big picture
+
+Three programs use one package. They are separate processes and cooperate only through files.
 
 ```mermaid
 flowchart TB
-  subgraph L5[5. Interfaces]
-    UI[Dashboard]
-    ST[Claudex Studio]
+  H["Harness: Copilot, Claude Code, OpenCode"] -->|stdio, 3 tools| L["scripts/jarvismcp_server.py"]
+  B1[Browser] -->|:8010| D["Dashboard mode: app/dashboard.py"]
+  B2[Browser] -->|:8000| A["Full Jarvis: app/server.py + JarvisAgent"]
+
+  L --> P
+  D --> P
+  A --> P
+  subgraph P[jarvismcp package]
+    HUB[hub: server lifecycle]
+    CAT[catalog: registry]
+    RET[retrieval: hybrid search]
+    ACC[access: policy and execution]
   end
-  subgraph L4[4. Brains, replaceable]
-    AG["Jarvis agent: Planner, Router, Selector, Worker"]
-    EXT["External harness: Claude Code, Codex, Copilot"]
-  end
-  subgraph L3[3. Tool access]
-    GW["JarvisToolGateway + policy"]
-    EX[ToolExecutionGateway]
-  end
-  subgraph L2[2. Tool knowledge]
-    RG[ToolRegistry]
-    RET["Hybrid retrieval: Qdrant + deterministic"]
-  end
-  subgraph L1[1. Tool supply]
-    HUB["jarvismcp.hub: add, sync, restart, remove"]
-    SRV[MCP servers]
-  end
-  UI -->|HTTP and SSE :8000| AG
-  ST -->|WebSocket :8765| EXT
-  EXT -->|stdio bridge, then HTTP and token| GW
-  AG --> RG
-  AG --> EX
-  GW --> RG
-  GW --> EX
-  RG --- RET
-  HUB -->|publishes tools through mcp_adapter| RG
-  HUB --- SRV
-  EX -->|MCP sessions| SRV
+  HUB --> S[MCP servers]
+
+  L <--> F[("data/: servers, switches, usage.db")]
+  D <--> F
+  A <--> F
 ```
 
-**Layers 1 to 3 are the product to carry into any harness.** Layers 4 and 5 are one
-consumer of it.
+| | Harness session | Dashboard mode | Full Jarvis |
+|---|---|---|---|
+| Who picks the tool | The harness's model | Nobody, it only manages | Planner, Router, Selector, Worker |
+| LLM calls or keys needed by Jarvis | None | None | Yes |
+| MCP server processes | Its own set, only those switched on | Each runs just long enough to list tools | Its own set, including switched-off ones |
+| Vector index | Its own, in memory | None | Its own, in memory by default |
+| Intent rules in search | Off | Not applicable | On |
+| Switch file | `data/mcp_policy_harness.json` | The same | `data/mcp_policy.json` |
+| Writes | Refused, or a Windows prompt per call with `--writes ask` | Not applicable | Approval card, or Auto |
 
-## 2. Components
+A fourth, older path exists for Claudex Studio. See [flow F](#f-claudex-studio-the-older-path).
 
-### Layer 1: tool supply
+Five layers, where 1 to 3 are the product:
 
-| File | Responsibility | Depends on |
-|---|---|---|
-| [jarvismcp/hub/](../jarvismcp/hub/README.md) | Process lifetime, config, confirmation, pagination, timeouts, sync | MCP SDK only |
-| [app/mcp_adapter.py](../app/mcp_adapter.py) | Says what "publish a server" means in Jarvis | hub, registry, agent |
-| [app/mcp_admin.py](../app/mcp_admin.py) | `/api/mcp` jobs and progress | hub |
-| [jarvismcp/native_confirm.py](../jarvismcp/native_confirm.py) | Windows confirmation pop-up | standard library |
-| [config/settings.py](../config/settings.py) | The eight built-in server definitions | also prompt, paths, `.env` |
+1. **Tool supply:** `jarvismcp/hub`
+2. **Tool knowledge:** `jarvismcp/catalog`, `jarvismcp/retrieval`
+3. **Tool access:** `jarvismcp/access`, `jarvismcp/serve`
+4. **Brains, replaceable:** an external harness, or `app/agents`
+5. **Interfaces:** `frontend/`, `claudex-studio/`, the CLI
 
-### Layer 2: tool knowledge
+## 3. Code map
 
-| File | Responsibility |
-|---|---|
-| [jarvismcp/catalog/models.py](../jarvismcp/catalog/models.py) | `ToolMetadata`, the immutable `ToolSnapshot`, server-to-capability map |
-| [jarvismcp/catalog/registry.py](../jarvismcp/catalog/registry.py) | The catalog: on/off, available, replace or remove a server, search entry points |
-| [jarvismcp/retrieval/semantic.py](../jarvismcp/retrieval/semantic.py) | Semantic profiles (rules, no LLM), Ollama embedder, Qdrant index |
-| [jarvismcp/retrieval/discovery.py](../jarvismcp/retrieval/discovery.py) | Deterministic scoring, hybrid search, rank fusion |
-| [jarvismcp/retrieval/selector.py](../jarvismcp/retrieval/selector.py) | LLM selector, deterministic fallback, companion and prerequisite tools |
-
-### Layer 3: tool access
+### The package, `jarvismcp/`
 
 | File | Responsibility |
 |---|---|
-| [jarvismcp/access/execution.py](../jarvismcp/access/execution.py) | The one place tools are called: state, schema check, timeout, normalized result |
-| [jarvismcp/access/gateway.py](../jarvismcp/access/gateway.py) | `search`, `execute`, `external_action` for other harnesses |
-| [app/gateway_policy.py](../app/gateway_policy.py) | Read-only rule for coding agents, injected into the gateway |
-| [jarvismcp/access/transport.py](../jarvismcp/access/transport.py) | Token sessions for the gateway |
-| [app/tools/mcp_compat_stdio.py](../app/tools/mcp_compat_stdio.py) | Makes the gateway look like an MCP server to a CLI |
-| [app/gateway_server.py](../app/gateway_server.py) | A gateway-only server without the UI |
+| [hub/hub.py](../jarvismcp/hub/hub.py) | `McpHub`: start, sync, add, remove, restart, `apply_switches`. One operation at a time |
+| [hub/store.py](../jarvismcp/hub/store.py) | Servers file, approvals, reserved names, restart marks |
+| [hub/spec.py](../jarvismcp/hub/spec.py) | Validation, fingerprint, confirmation text |
+| [hub/connection.py](../jarvismcp/hub/connection.py) | One process or HTTP connection, owned by one task |
+| [hub/paste.py](../jarvismcp/hub/paste.py) | Understands pasted JSON, addresses and commands |
+| [hub/remote.py](../jarvismcp/hub/remote.py) | Streamable HTTP and SSE |
+| [hub/launch.py](../jarvismcp/hub/launch.py) | Environment and folder of an added process server |
+| [hub/files.py](../jarvismcp/hub/files.py) | Atomic JSON writes, reads that tolerate Windows locking and BOMs |
+| [catalog/models.py](../jarvismcp/catalog/models.py) | `ToolMetadata`, `ToolSnapshot`, `SERVER_CAPABILITY_MAP` |
+| [catalog/registry.py](../jarvismcp/catalog/registry.py) | The catalog. `replace_server` embeds only what changed |
+| [retrieval/semantic.py](../jarvismcp/retrieval/semantic.py) | Semantic profiles, Ollama embedder, Qdrant index |
+| [retrieval/discovery.py](../jarvismcp/retrieval/discovery.py) | Deterministic scoring, hybrid merge, `intent_rules` flag |
+| [retrieval/selector.py](../jarvismcp/retrieval/selector.py) | LLM and deterministic selectors. Not used by harness sessions |
+| [access/policy.py](../jarvismcp/access/policy.py) | Decides whether a tool only reads |
+| [access/switches.py](../jarvismcp/access/switches.py) | The on/off file |
+| [access/execution.py](../jarvismcp/access/execution.py) | The one place tools are called |
+| [access/gateway.py](../jarvismcp/access/gateway.py) | Search and execute behind a policy |
+| [access/transport.py](../jarvismcp/access/transport.py) | Token sessions for the Studio gateway |
+| [serve/runtime.py](../jarvismcp/serve/runtime.py) | One harness session: wiring, file watching, approval, audit |
+| [serve/server.py](../jarvismcp/serve/server.py) | The three MCP tools |
+| [native_confirm.py](../jarvismcp/native_confirm.py) | Windows confirmation window. Other systems answer No |
+| [cli.py](../jarvismcp/cli.py) | `serve`, `add`, `sync`, `remove`, `list` |
 
-### Layer 4: brains
+### Where this repo plugs into it
 
 | File | Responsibility |
 |---|---|
+| [scripts/jarvismcp_server.py](../scripts/jarvismcp_server.py) | Launcher for harnesses. Adds built-ins, policy and bookkeeping |
+| [app/harness_profile.py](../app/harness_profile.py) | Files and built-ins that the launcher and dashboard share |
+| [app/dashboard.py](../app/dashboard.py) | Dashboard mode: a small Starlette app and a hub that keeps nothing running |
+| [app/mcp_admin.py](../app/mcp_admin.py) | `/api/mcp` jobs, used by both web servers |
+| [app/mcp_adapter.py](../app/mcp_adapter.py) | What publishing a server means inside full Jarvis |
+| [app/tools/](../app/tools/__init__.py) | Creates full Jarvis's registry and selector |
+| [app/gateway_policy.py](../app/gateway_policy.py) | The read-only tool list for the eight built-ins |
+| [config/settings.py](../config/settings.py) | Built-in server definitions, prompts, `.env` loading |
+
+### The Jarvis app
+
+| File | Responsibility |
+|---|---|
+| [main.py](../main.py) | Entry point for both modes |
+| [app/server.py](../app/server.py) | Full app's HTTP and SSE API |
+| [app/usage_api.py](../app/usage_api.py), [app/local_only.py](../app/local_only.py) | Shared by both web servers |
+| [app/agents/ollama_agent.py](../app/agents/ollama_agent.py) | `JarvisAgent`. Works with every provider despite the file name |
+| [app/agents/multi_agent.py](../app/agents/multi_agent.py) | Router, capabilities, intent guard, Worker |
 | [app/agents/planner.py](../app/agents/planner.py) | Advisory plan |
-| [app/agents/multi_agent.py](../app/agents/multi_agent.py) | Router, capability list, intent guard, Worker |
-| [app/agents/ollama_agent.py](../app/agents/ollama_agent.py) | `JarvisAgent`: orchestration, approval, workspace checks, state, CLI. Despite the file name it works with every provider |
-| [app/llm/](../app/llm) | Providers and the model for each role |
-| [app/runtime/](../app/runtime) | Starts Claude, Codex and Copilot CLIs and normalizes their events |
+| [app/llm/](../app/llm) | Providers and the model of each role |
+| [app/bookkeeping/](../app/bookkeeping) | Usage, quotas and tool-call log |
+| [app/workspace.py](../app/workspace.py) | Workspace folder and outside-path checks |
+| [app/whatsapp_bridge.py](../app/whatsapp_bridge.py) | Starts, watches and stops the Go bridge |
+| [app/runtime/](../app/runtime) | Claudex Studio's engine for CLI agents |
+| [frontend/src/](../frontend/src) | One UI for both modes, one JS file per screen |
 
-### Layer 5 and cross-cutting
+`dashboard.js` and `dashboard.css` load only in dashboard mode. The server puts
+`data-mode="dashboard"` on `<html>`, and the shared scripts check `appState.dashboard`.
 
-| File | Responsibility |
-|---|---|
-| [app/server.py](../app/server.py) | HTTP and SSE API, static UI, wiring |
-| [frontend/src/js/](../frontend/src/js) | Dashboard, one file per screen. `mcp-manager.js` is Add and Sync |
-| [app/workspace.py](../app/workspace.py) | Workspace folder and outside-path detection |
-| [app/bookkeeping/](../app/bookkeeping) | Usage, cost and tool-call log |
-| [app/state/](../app/state) | Persistent conversation |
-| [app/security/policy.py](../app/security/policy.py) | Redaction, failure classes |
+### Built-in servers
 
-## 3. Flows
+`memory`, `filesystem`, `playwright`, `exa`, `tavily`, `firecrawl` and `terminal` run through
+`npx.cmd`. `whatsapp` is a Python server in `whatsapp-mcp/` with its own venv, and needs the Go
+bridge on port 8080.
 
-### A. Startup
+## 4. Flows
+
+### A. A harness session starts
 
 ```
-main.py
- ├─ WhatsApp bridge
- ├─ runtime WebSocket server :8765 (separate thread)
- └─ app.server :8000
-     └─ JarvisAgent.connect_servers()
-         └─ hub.start()
-             for each built-in + each confirmed user server:
-               start process → initialize → tools/list, every page
-               → adapter.publish → registry.replace_server → profile → embed → Qdrant
-                                 → tool_map, session, on/off policy
-                                 → Router capability (user servers)
-             unconfirmed user servers wait for Sync and never start by themselves
+harness starts scripts/jarvismcp_server.py
+ ├─ declares the reserved names beside the servers file
+ ├─ answers the MCP handshake at once, with the server names known then
+ └─ in the background: hub.start()
+      for each built-in and each confirmed, shared, added server:
+        switched off → not started
+        otherwise    → start → tools/list → profile → embed → Qdrant (memory)
 ```
 
-### B. Add MCP and Sync tools
+A tool request waits up to 50 seconds for startup, then says some servers are still starting.
+
+### B. A harness uses a tool
+
+```
+the harness's model
+ ├─ list_tools(server?)    exact inventory or status, no search
+ ├─ find_tools(query)      semantic top 5 + keyword top 5 → merged, with schemas
+ └─ call_tool(name, args)  switched on? shared? → read-only, or approval
+                           → schema check → MCP session → result (50,000 chars at most)
+                           → usage.db as agent "external_harness"
+```
+
+Nothing shortlists tools ahead of the model. It searches for itself and can search again.
+
+### C. A tool server is added, changed or removed
 
 ```mermaid
 sequenceDiagram
-  participant U as You
-  participant A as mcp_admin
-  participant H as jarvismcp.hub
-  participant W as Windows pop-up
-  participant J as mcp_adapter
-  participant R as Registry and Qdrant
-  U->>A: Add or Sync
-  A->>H: start a job (the page follows its progress)
-  H->>W: only for a new or edited definition
-  W-->>H: Yes
-  H->>H: start the new process, list its tools
-  H->>H: wait until no chat request is running
-  H->>J: publish(server, session, tools)
-  J->>R: replace_server, embedding only what is new or changed
-  J->>J: update execution map and Router capabilities
-  H->>H: stop the old process
+  participant U as Dashboard or CLI
+  participant W as Windows prompt
+  participant F as Files in data/
+  participant S as Each open harness session
+  U->>W: confirm a new or edited definition
+  W-->>U: Yes
+  U->>U: start it once and list its tools
+  U->>F: save only if that worked
+  S->>F: poll every 2 seconds
+  S->>S: start it, profile, embed what changed, swap, stop the old one
 ```
 
-- **Add** saves only after the server has connected.
-- **Sync** re-reads the file, connects new servers, drops removed ones and re-lists the rest.
-- **Restart** is for a server whose own code changed, which re-listing can't see.
-- A server that announces `tools/list_changed` is refreshed automatically.
+| Change | How it reaches open sessions |
+|---|---|
+| Add or remove in the dashboard or CLI | Automatically |
+| Switch on or off | Automatically. Off is refused on the next request |
+| The server announces `tools/list_changed` | Automatically |
+| The server's code changed | Sync: restarts every added server that tested OK. A built-in needs Restart by name |
+| The config was edited by hand | Sync, which asks for confirmation |
+| The JarvisMCP code changed | Restart the harness |
 
-### C. A chat request
+From a terminal, point the CLI at this repo's file, because its default is `~/.jarvismcp`:
 
-```
-POST /api/chat/stream                        one request at a time (chat_lock)
- 1. Planner      advisory, skipped for short requests in Auto     LLM
- 2. Router       respond, or delegate with capability names       LLM
-                 built-in + installed capabilities
-                 regex guard can turn "respond" into "delegate"
- 3. Resolve      capability names → MCP servers
- 4. Retrieve     one hybrid search per capability                 local
- 5. Select       shortlist → at most 15 tools                     LLM, with fallback
- 6. Snapshot     freeze the allowed tool set
- 7. Worker loop  at most 20 rounds                                LLM
-      each call: allowed name → workspace check → approval card
-                 → ToolExecutionGateway → MCP session → result → bookkeeping
- 8. Answer, streamed
+```powershell
+python -m jarvismcp add --config data\mcp_servers.json
+python -m jarvismcp sync --config data\mcp_servers.json
 ```
 
-If the Router fails, the fallback path searches all enabled tools without routing.
+### D. Dashboard mode
 
-**Routing happens before retrieval.** A tool the Router can't route to is invisible,
-however well it is indexed. This is why Sync updates the Router as well as Qdrant.
+1. Checks the port, then serves the page at once.
+2. In the background, starts each switched-on server once to read its tools, then stops it.
+   "Ready" means that check passed. It doesn't describe any harness session.
+3. Writes switches and servers to the files. Every server added here is shared with harnesses.
+4. Reads tool calls from `usage.db`, refreshed every 4 seconds while that page is open.
+5. Starts the WhatsApp bridge if WhatsApp is on and none is running, and stops only that one.
 
-### D. An external harness
+It has no chat, agent, LLM settings, key endpoints or Studio gateway.
+
+### E. Full Jarvis chat
 
 ```
-Studio → runtime :8765 → CLI adapter → temporary MCP config
-  → mcp_compat_stdio.py → POST /api/jarvis/gateway (token)
-  → JarvisToolGateway
-       search           exposed servers only
-       execute          exposed + read-only policy → ToolExecutionGateway
-       external_action  free text → search → deterministic pick → execute
+POST /api/chat/stream                      one request at a time
+ 1. Planner      advisory                               LLM
+ 2. Router       answer, or delegate with capabilities  LLM
+                 a regex guard can force delegation
+ 3. Retrieve     one hybrid search per capability       local, intent rules on
+ 4. Select       at most 15 tools                       LLM, deterministic fallback
+ 5. Snapshot     the allowed set is frozen
+ 6. Worker loop  each call: workspace check → approval → execution → bookkeeping
+ 7. Answer, streamed
 ```
 
-This path uses no Planner, Router, LLM selector, approval card or workspace check.
-Servers added from the dashboard are hidden from it unless shared.
+Routing comes before retrieval, so a server the Router can't route to is invisible here. That is
+why the app's Sync also updates Router capabilities. Harness sessions don't have this problem.
 
-## 4. Hybrid retrieval in detail
+### F. Claudex Studio, the older path
+
+```
+Studio → runtime :8765 → CLI adapter → app/tools/mcp_compat_stdio.py
+       → POST :8000/api/jarvis/gateway (token) → the full app's registry
+```
+
+It needs the full app running, is read-only, and still has `external_action`, which picks a
+tool from free text. Plugging into a harness doesn't use this path.
+
+## 5. How processes cooperate
+
+There is no RPC between the dashboard and harness sessions. These files are the contract.
+
+| File in `data/` | Written by | Read by | Meaning |
+|---|---|---|---|
+| `mcp_servers.json` | Add, Remove, or by hand | All | `{"mcpServers": {...}}`, with keys in clear text. `coding_agents: true` means shared |
+| `mcp_servers.approved.json` | On confirmation | All | Fingerprint per server. A changed definition doesn't start |
+| `mcp_servers.reserved.json` | Launcher, dashboard, full app | CLI and stores | Built-in names that can't be added |
+| `mcp_servers.restart.json` | Sync, Restart | Harness sessions | A mark per server. A new mark means restart it |
+| `mcp_policy_harness.json` | Dashboard, or by hand | Sessions, dashboard | `{"disabled": ["name"]}` |
+| `mcp_policy.json` | Full app's Settings | Full app | The same format, for the chat only |
+
+Switch file rules:
+
+- **No file:** everything is on.
+- **Damaged, never read successfully:** everything is off.
+- **Damaged later:** the last known switches apply.
+
+Write these only through `hub/files.py`, `ConfigStore` or `Switches`. A plain write can be read
+half-finished, and Windows refuses a replace while another process reads the file.
+
+## 6. Retrieval
 
 **Indexing**
-1. `build_semantic_profile` turns name, description and parameters into a profile using
-   rules. It costs no tokens.
-2. `nomic-embed-text` embeds it through local Ollama.
-3. Qdrant stores the vector with server, capability, enabled and available. It is in
-   memory unless `JARVIS_QDRANT_PATH` or `JARVIS_QDRANT_URL` is set.
 
-**Searching, per routed capability**
-1. Filter to that capability's servers, enabled and available.
-2. Take the semantic top 5 (score at least 0.25).
-3. Take the deterministic top 5.
-4. Merge with reciprocal rank fusion (k=10), which also removes duplicates.
+1. `build_semantic_profile` turns name, server, description and parameters into text, plus roles
+   inferred by rules. No LLM, no cost, the same code for built-in and added servers. Roles fit
+   built-ins much better: 93 of 109 built-in tools got a specific one, against 6 of 59 added.
+2. `nomic-embed-text` embeds it through local Ollama: 768 dimensions, batches of 64.
+3. Qdrant runs inside the Python process. There is no Qdrant server to start. Harness sessions
+   always use memory. Full Jarvis can use `JARVIS_QDRANT_PATH` or `JARVIS_QDRANT_URL`.
 
-**Selecting**
-1. The selector model narrows the union. If it fails, the deterministic selector is used.
-2. Companion and prerequisite tools are added.
-3. At most 15 tools result.
+**Searching**
 
-**When Ollama is down**, search is keyword-only. Missing vectors are retried after a
-60 second cooldown or immediately on Sync.
+1. Keep servers that are enabled, available and, for harnesses, shared.
+2. Semantic top 5 (score at least 0.25) and deterministic top 5.
+3. Merge by reciprocal rank fusion (k=10).
 
-## 5. State and trust boundaries
+`Runtime` uses `HybridToolDiscovery(intent_rules=False)`. Full Jarvis keeps the rules because
+it searches with the user's raw words.
+
+**Measured on the development machine**
+
+| Measure | Result |
+|---|---|
+| Agent-written searches, 168 tools | 27/30, with or without intent rules |
+| Casually worded searches, 168 tools | 9/16 with rules, 8/16 without |
+| Repo benchmark, chat path with rules | 42/45 |
+| Repo benchmark with rules removed | 35/45, which is why the chat keeps them |
+| Keyword-only (Ollama down), agent-written | 23/30 with rules, 21/30 without |
+| Indexing 168 tools | 2.9 s on GPU, 57 s on CPU |
+| One query embedding | 17 ms on GPU, 33 ms on CPU |
+| Keyword half at 168, 1,000 and 5,000 tools | 23, 182 and 994 ms. It becomes the bottleneck before Qdrant does |
+
+The 168-tool cases were a temporary harness and are not in the repo. The 45-case benchmark is
+`benchmarks/retrieval/bench.py`. Don't add `--llm` without approval: it calls a paid model.
+
+When Ollama is down search is keyword-only, and missing vectors are retried after 60 seconds
+or on Sync.
+
+## 7. State and configuration
 
 | State | Where | Survives restart |
 |---|---|---|
-| Servers you added, with their settings (unencrypted) | `data/mcp_servers.json` | Yes |
-| Confirmed definitions (fingerprints) | `data/mcp_servers.approved.json` | Yes |
-| Server on/off | `data/mcp_policy.json` | Yes |
-| Model per role | `data/llm_config.json` | Yes |
-| API keys | `data/credentials.json`, environment | Yes |
-| Conversation | `data/jarvis_state.db` | Yes |
-| Usage and tool calls | `data/bookkeeping/usage.db` | Yes |
-| Registry, sessions, capabilities of added servers | memory | Rebuilt at startup |
-| Vectors | Qdrant, in memory by default | Rebuilt at startup |
+| Tool calls, provider usage, quotas, LLM usage | SQLite, `data/bookkeeping/usage.db` | Yes, it is not in memory |
+| Chat | SQLite, `data/jarvis_state.db` | Yes |
+| Models per role | `data/llm_config.json` | Yes |
+| API keys | `.env`, `data/credentials.json` | Yes |
+| Workspace | `data/workspace.json` | Yes |
+| Servers and switches | The files in section 5 | Yes |
+| Registry, sessions, vectors | Memory of each process | Rebuilt at startup |
+
+`usage.db` has four tables: `llm_usage`, `provider_usage`, `provider_quotas` and `tool_calls`.
+Argument values that look like credentials are redacted. The first 1,000 characters of each
+result are stored in clear text, so the file can contain private messages.
+
+The standalone CLI records nothing. Only the repo's launcher passes an `audit` function.
+
+| Variable | Default | Used by |
+|---|---|---|
+| `JARVIS_MCP_SERVERS_FILE` | `data/mcp_servers.json` | Launcher, dashboard, full app |
+| `JARVIS_MCP_POLICY` | Harness: `data/mcp_policy_harness.json`. Chat: `data/mcp_policy.json` | **All three read this one variable.** Setting it globally or in `.env` merges the two files |
+| `JARVISMCP_CONFIG` | `~/.jarvismcp/mcp_servers.json` | Standalone CLI only |
+| `OLLAMA_HOST` | Local Ollama | Embeddings |
+| `JARVIS_EMBEDDING_MODEL` | `nomic-embed-text:latest` | Embeddings |
+| `JARVIS_MCP_CONNECT_TIMEOUT` | `90` | Full app |
+| `JARVIS_MAX_SELECTED_TOOLS` | `15` | Chat's selector |
+| `JARVIS_STATE_DB`, `JARVIS_WORKSPACE_FILE` | Under `data/` | Useful for isolated tests |
+
+## 8. Safety model
 
 | Boundary | What enforces it | What it doesn't cover |
 |---|---|---|
-| Running a new program | Native pop-up, fingerprint | Software that controls the desktop |
-| Secrets to MCPs | Filtered environment | An MCP can still read your files: it runs as you |
-| Chat tool calls | Manual or Auto approval, workspace check | Auto mode |
-| `/api/chat` (no stream) | Refuses calls that need a card | |
-| Coding agents | Per-server sharing, read-only policy | No per-call approval. Reads can still leak data |
-| HTTP API | Localhost only | No login, so any local process can call it |
+| Running a new program | Windows prompt and fingerprint | Software that controls the desktop |
+| Secrets given to servers | Filtered environment per server | A server runs as the user and can read files |
+| Harness writes | Refused, or a prompt per call showing the arguments | Reads run without asking |
+| What is a read | An explicit list for built-ins. The name's verbs for added servers | A `get_` tool that deletes would pass |
+| Hidden servers | Not started, not searchable, refused | See bug B1 |
+| Chat calls | Approval card and workspace check | Auto mode inside the workspace |
+| Both web servers | 127.0.0.1, Host and Origin checks | No login, so any local process can use them |
+| The harness itself | Nothing here | Its own shell can edit every file above. JarvisMCP is not a sandbox |
 
-## 6. Can JarvisMCP be separated?
+Confirmation must stay outside what a model can trigger: `serve` can never approve a new
+server, and `confirm` is a native window, not an HTTP parameter.
 
-**Yes, without a rewrite.** This was tested, not estimated.
+## 9. Known bugs and risks
 
-### Done
+### Bugs reproduced on 2026-12-16, not fixed
 
-`jarvismcp/` installs from its own folder and imports nothing from `app/` or `config/`
-(`jarvismcp/tests/test_boundary.py`). Jarvis and any other harness are both consumers:
+The owner asked for these to be documented, not fixed. Ask before changing code for them.
 
-```
-dashboard + Jarvis agent ── app/tools, app/mcp_adapter ──┐
-                                                         ├── jarvismcp ── MCP servers
-Claude Code, Copilot, ... ── jarvismcp serve ────────────┘
-```
-
-### What coupled it, and what is left
-
-| # | Coupling | State |
+| ID | Bug | Cause |
 |---|---|---|
-| 1 | `semantic.py` imported Jarvis settings | Done: the host is passed in |
-| 2 | `execution.py` imported app redaction | Done: `jarvismcp/redact.py` |
-| 3 | The selector imported LLM and bookkeeping | Done: `complete` is passed in |
-| 4 | The package created a global registry | Done: `app/tools` creates it |
-| 5 | The Studio runtime uses the global agent and port 8000 | Open. It doesn't affect `jarvismcp serve` |
-| 6 | Approval and workspace checks live in `JarvisAgent` | Partly: `serve` enforces read-only or ask. The app's path is unchanged |
-| 7 | Built-in capability knowledge is repeated in about 10 places | Open |
-| 8 | `JarvisAgent` has about eight jobs in 1,600 lines | Open |
+| B1 | Hand-edit a running server, don't confirm, then switch it off: calls are refused but **its process keeps running** | `apply_switches` skips names in `_waiting`, and `_sync_one` returns before its switch check |
+| B2 | A server added by CLI while the dashboard is open shows as unchecked until Sync | `Dashboard._supervise` watches switches only |
+| B3 | A server removed by CLI stays on an open dashboard until Sync | The same cause |
+| B4 | A server added after a session started works, but isn't named in that session's handshake text or cached tool descriptions | The handshake is built once, and tool descriptions refresh only if the harness re-lists. The `list_tools` tool is correct |
+| B5 | After an unconfirmed hand edit, status says `needs_confirmation` while the old definition still answers calls | An unconfirmed edit leaves the trusted connection running, and the status shows only the edit |
 
-Where 7 lives: `SERVER_CAPABILITY_MAP` (models), `_SERVER_CAPABILITY_MAP` (registry),
-`CAPABILITY_REGISTRY` and the intent patterns (multi_agent), selector terms, workflows
-and companions, profile heuristics, discovery intent patterns, planner and system
-prompts, frontend icons and placeholder data. Servers added from the dashboard need
-none of these edits.
+### Risks
 
-### Layout
-
-```
-jarvismcp/                 installable, imports nothing from app/
-  hub/                     server lifecycle, paste, launch
-  catalog/                 models, registry
-  retrieval/               semantic, discovery, selector
-  access/                  execution, gateway, policy
-  serve/                   MCP over stdio: list_tools, find_tools, call_tool
-  cli.py                   the jarvismcp command
-  tests/
-
-app/                       the Jarvis harness, one consumer
-  tools/__init__.py        creates the registry and selector with Jarvis's ports
-  agents/ llm/ bookkeeping/ workspace/ server/
-frontend/
-```
-
-### What carries over to another harness, and what doesn't
-
-| Carries over | Stays with the harness |
-|---|---|
-| Add, sync, remove MCPs | Planner, Router, Worker |
-| Registry and hybrid retrieval | Choice of models |
-| Execution, result format, policy | Conversation, streaming UI |
-| Approval, once item 6 is done | How an approval is displayed |
-
-Another harness doesn't need the Router: its own model calls `search`, then `execute`.
-
-## 7. Known problems
-
-| Priority | Problem | Direction |
+| Priority | Risk | Direction |
 |---|---|---|
-| High | `external_action` picks a tool from keywords and ignores negation. Writes are now blocked, so it can no longer send or delete, but it can still pick the wrong read | Let the calling model choose: search, then execute by name |
-| High | Coding agents can't write at all now | Approval at the execution boundary, then relax the policy |
-| High | The agent's browser and terminal can reach Jarvis's own settings and approval APIs | Authentication, and block self-access |
-| Medium | The Router prompt grows with every MCP and will blur at a few dozen | Retrieve candidate capabilities first, then route |
-| Medium | The intent guard can send "list my pods" to filesystem when the Router doesn't delegate | Remove it or derive it from manifests |
-| Medium | Retrieval found 42 of 45 benchmark cases, and deterministic selection kept 30 | Improve selection before adding a reranker |
-| Medium | Servers with a url can't use browser sign-in, except through mcp-remote | OAuth in jarvismcp/hub/remote.py |
-| Low | No health check, so a crash shows at the next Sync | Periodic ping |
-| Low | Built-in edits in `settings.py` need a restart | Manifests |
-| Low | Startup is sequential, up to 90 seconds for each hung server | Connect in parallel |
+| High | No switch file means all eight built-ins are on for a harness | Decide on a safer default for a first run |
+| High | Reads can leak: private data can leave through a read-only fetch or navigate after a prompt injection | Per-tool policy, egress rules |
+| High | `playwright.browser_navigate` counts as a read and can open localhost, including the usage log and chat APIs | Block self-access, add authentication |
+| High | Studio's `external_action` picks from keywords and ignores negation. Writes are blocked, wrong reads are not | Search, then execute by name |
+| High | No login on the local APIs | Needed before access from other devices |
+| Medium | Read-only metered tools (Exa, Tavily, Firecrawl) spend credits without asking | Per-tool policy |
+| Medium | Each session starts its own servers. Three sessions mean three sets, which can collide on a browser profile or the memory file | A shared local daemon |
+| Medium | The chat and dashboard don't watch each other's server changes | Press Sync in the other one |
+| Medium | Simultaneous writers can lose an update (writes are atomic, read-modify-write isn't locked) | A file lock |
+| Medium | Chat only: the Router prompt grows with each server, and the intent guard misroutes | Retrieve capabilities first |
+| Medium | No OAuth for remote servers | `hub/remote.py`. Until then `npx -y mcp-remote <url>` |
+| Low | An existing unshared server can't be shared from the dashboard | Remove and add it again |
+| Low | No health check. Failed servers retry every 60 s, silent crashes wait for a sync | Periodic ping |
+| Low | Servers start one after another, up to 90 s for each hung one | Connect in parallel |
+| Low | Windows only for confirmation and built-in commands | Other confirm backends |
 | Low | `app/selection_engine.py` calls the selector with the wrong arguments | Delete it |
-| Low | Unusual third-party schemas are untested with non-OpenAI providers | Test each provider |
+| Low | Built-in edits need a restart | Manifests |
+| Low | Unusual third-party schemas are untested with providers other than OpenAI | Test each provider |
+| Low | Root README says Python 3.10+, the package needs 3.12+ | Align them |
 
-## 8. Suggested order of work
+## 10. Open decisions and next work
 
-1. **Approval and workspace policy at the execution boundary** (item 6). Every harness
-   becomes safe, and coding agents can get writes back.
-2. ~~Cut the small couplings and add the import test.~~ Done, except item 5.
-3. **One manifest per server** (item 7). Built-ins then behave like added servers.
-4. ~~Package it and expose it as an MCP server.~~ Done.
-5. **Finance and rides**, as MCPs with per-tool policy. Not before step 1, because these
-   tools spend money.
-6. **Access from any device:** login, then HTTPS or a private tunnel, then remote approval.
-7. **Split `JarvisAgent`** gradually, as you touch it.
+The owner's requirements and roadmap are in `Implementation_Reports/REQUIREMENTS.md` (ignored by
+git, so open it by path). The top priority is making JarvisMCP usable by other people.
 
-## 9. Where to change what
+**Waiting on the owner**
+
+1. Whether to merge `jarvismcp-package` into `Book_Keeping`.
+2. Which built-ins stay on for harnesses, since harnesses bring their own shell and file tools.
+   The preference so far is in the top changelog entry.
+
+**Suggested order**
+
+1. B1 to B5, only once the owner asks for fixes.
+2. Test with a real model in Copilot or Claude Code: does it call `find_tools` unprompted, and
+   does it pick well? All harness tests so far used a scripted model.
+3. Per-tool policy and approval at the execution boundary, before any tool that spends money.
+4. One manifest per server. Built-in knowledge is repeated in about ten places: two capability
+   maps, `CAPABILITY_REGISTRY` and its patterns, selector terms, profile heuristics, discovery
+   patterns, prompts, frontend icons and placeholder data.
+5. Rides and finance. Researched in December 2026, so check again: Swiggy signs in with phone
+   and OTP in supported clients, and building an app needs its Builders Club. Uber needs
+   approval, and its official MCP was an invite-only preview limited to estimates.
+6. Access from any device: login, then a private tunnel, then remote approval.
+7. Split `JarvisAgent` gradually. The Studio runtime still depends on the global agent.
+
+**Can JarvisMCP be separated?** It is: the package installs and serves without the app. What
+remains in the app by design is the dashboard, bookkeeping, built-in definitions and the agent.
+
+## 11. Where to change what
 
 | To change | Edit | Leave alone |
 |---|---|---|
-| Add a tool server | Nothing: Tools, Add MCP | Code |
-| The embedding model | `JARVIS_EMBEDDING_MODEL` | Registry |
-| The vector store | `QdrantToolIndex` in semantic.py | Hub, agent |
-| How profiles are written | `build_semantic_profile` | Discovery |
-| Ranking | discovery.py | Hub, execution |
-| Final tool choice | selector.py | Discovery |
-| A role's model | Settings page | Code |
-| What coding agents may do | gateway_policy.py | Gateway |
-| How changes are confirmed | native_confirm.py, or `confirm` in the adapter | Hub |
-| Remote MCP transport | remote.py in jarvismcp/hub | Everything else |
-| What Add MCP understands when pasted | paste.py in jarvismcp/hub | The UI |
-| The Add and Sync UI | mcp-manager.js and mcp-manager.css | Other screens |
+| Add a tool server | Nothing. Use the dashboard or CLI | Code |
+| A built-in server | `config/settings.py`, plus its read-only list in `app/gateway_policy.py` | Hub |
+| What harnesses may run | `access/policy.py`, `app/gateway_policy.py` | Execution |
+| Where harness state lives | `app/harness_profile.py` | Launcher and dashboard separately |
+| What the three MCP tools say | `serve/server.py` | Runtime |
+| Live-update behaviour | `serve/runtime.py`, `hub/hub.py` | UI |
+| Profiles | `build_semantic_profile` | Discovery |
+| Ranking | `retrieval/discovery.py` | Hub, execution |
+| The vector store | `QdrantToolIndex` | Hub, agent |
+| The embedder | `ServeConfig(embedder=...)` | Registry |
+| The chat's final tool choice | `retrieval/selector.py` | Discovery |
+| A role's model | The Settings page, with the owner's approval | Code |
+| How changes are confirmed | `native_confirm.py` or the host's `confirm` | Hub |
+| What Add MCP understands | `hub/paste.py` | UI |
+| Dashboard-only UI | `dashboard.js`, `dashboard.css` | Shared screens, where possible |
+| Use it from another program | `HubHost`, `ServeConfig` | Package internals |
+
+## 12. Testing
+
+`pytest` is not installed in `JarvisVenv`. Install `pytest` and `pytest-asyncio` in the venv
+(with the owner's OK) or in a temporary `--target` folder on `PYTHONPATH`.
+
+```powershell
+# main suite, about 2 minutes
+python -m pytest app jarvismcp -q --ignore=app/runtime --ignore=app/test_b11_ui_migration.py
+
+# runtime suites
+python -m pytest app/runtime/test_jarvis_mcp.py app/runtime/test_claude_gateway.py app/runtime/test_runtime.py app/runtime/test_websocket.py app/runtime/test_server.py -q
+
+# package alone
+python -m pytest jarvismcp -q
+
+# Studio frontend
+node --test claudex-studio/*.test.js
+```
+
+Excluded on purpose: `test_b11_ui_migration.py` starts every real MCP server including WhatsApp,
+and `test_b9_integration.py` has hard-coded CLI paths from another machine.
+
+What the suites can't catch:
+
+- **Harness compatibility:** run the real CLI with an isolated home and a scripted model.
+- **UI:** a real browser, in **both** modes, because they share scripts.
+- **Process leaks:** count child processes of the launcher and dashboard.
+
+Never test against the real `data/`. Point `JARVIS_MCP_SERVERS_FILE`, `JARVIS_MCP_POLICY`,
+`JARVIS_STATE_DB` and `JARVIS_WORKSPACE_FILE` at a temporary folder. `usage.db` has no variable,
+so run from a copy of the repository.
+
+## 13. Pitfalls
+
+- **`.gitignore` hides `*.json`, `*.svg` and `Implementation_Reports/`.** A new file of that
+  kind won't appear in `git status`. A clean status doesn't prove nothing was written.
+- **Secrets and private data:** `.env`, `data/credentials*.json`, `data/mcp_servers.json`, the
+  bridge store and `usage.db`. Don't print or commit them.
+- **The launcher's stdout is the MCP protocol.** Anything printed there breaks the session.
+- **The working tree is live.** The next harness session loads it, and :8000 serves frontend
+  files from disk at once. Develop risky changes in a clone.
+- **CRLF files:** `sed -i` in Git Bash strips the CRs.
+- **PowerShell 5 writes BOMs or UTF-16.** The readers accept both, so use them.
+- **`pip install ./jarvismcp`** leaves `build/` and egg-info inside the package. Install from a copy.
+- **`pytest.ini` at the root matters.** Without it pytest roots at `jarvismcp/` and tests use
+  real user data.
+- **`mcp_hub/` at the root is a stale cache folder** from before the package move, not code.
+- **Closing the process that started the WhatsApp bridge stops the bridge** for everyone.

@@ -120,7 +120,8 @@ class UsageScreen {
 
     toolCallRow(call) {
         const outcome = this.escape(call.outcome);
-        const approval = {
+        const harness = call.agent === 'external_harness';
+        const approval = (harness && { auto: 'Read-only', denied: 'Not allowed' }[call.approval]) || {
             auto: 'Auto mode', approved: 'Approved by you', denied: 'Denied by you',
             timed_out: 'Not answered in time', cancelled: 'Stopped before it ran',
         }[call.approval] || (call.outcome === 'blocked' ? 'Never offered' : '');
@@ -128,9 +129,10 @@ class UsageScreen {
             not_allowed: 'Asked for a tool it was not given', invalid_arguments: 'Bad arguments',
             crashed: 'Tool crashed', interrupted: 'Interrupted mid-run', tool_error: 'Tool reported an error',
             mcp_execution_error: 'MCP call failed', unknown_tool: 'Unknown tool', unavailable: 'Server unavailable',
-            disabled: 'Tool switched off', server_not_connected: 'Server not connected', authorization_denied: 'Not authorized',
+            disabled: 'Tool switched off', not_approved: 'Not approved', unavailable_tool: 'Switched off or not connected', server_not_connected: 'Server not connected', authorization_denied: 'Not authorized',
         }[call.error_type] || call.error_type || '';
         const facts = [
+            call.agent && ['Called by', harness ? 'A harness, through JarvisMCP' : `Jarvis (${call.agent})`],
             approval && ['Approval', approval],
             problem && ['Problem', problem],
             call.wait_ms != null && ['Waited for you', this.formatDuration(call.wait_ms)],
@@ -141,7 +143,7 @@ class UsageScreen {
             <details class="tool-call-row">
                 <summary>
                     <span class="tool-call-time">${this.formatDateTime(call.timestamp)}</span>
-                    <span class="tool-call-name"><span class="tool-call-server">${this.escape(call.server || '?')}</span><code>${this.escape(call.tool)}</code></span>
+                    <span class="tool-call-name"><span class="tool-call-server">${harness ? 'harness · ' : ''}${this.escape(call.server || '?')}</span><code>${this.escape(call.tool)}</code></span>
                     <span class="tool-call-approval">${this.escape(approval)}</span>
                     <span class="tool-call-outcome ${outcome}">${this.escape(this.outcomeLabel(call.outcome))}</span>
                 </summary>

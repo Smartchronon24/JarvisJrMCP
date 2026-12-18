@@ -17,7 +17,8 @@ from jarvismcp.hub import SpecError, read_paste
 
 
 class McpAdmin:
-    def __init__(self, get_agent: Callable[[], Any], request_lock: asyncio.Lock) -> None:
+    def __init__(self, get_agent: Callable[[], Any], request_lock: asyncio.Lock, *, share_all: bool = False) -> None:
+        self._share_all = share_all  # on the dashboard, adding is for the harnesses
         self._get_agent = get_agent
         self._request_lock = request_lock
         self._task: asyncio.Task | None = None
@@ -103,6 +104,8 @@ class McpAdmin:
                 work = hub.sync
             elif action == "add":
                 config = data.get("config")
+                if self._share_all and isinstance(config, dict):
+                    config = {**config, "coding_agents": True}
                 hub.validate_new(name, config)
                 work = lambda: hub.add(name, config)
             elif action == "remove":
