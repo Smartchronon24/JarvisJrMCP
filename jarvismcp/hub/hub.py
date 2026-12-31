@@ -88,12 +88,14 @@ class McpHub:
         """Every configured server, safe to show: no setting values and no arguments."""
         result = []
         for name in dict.fromkeys([*self._known, *self._waiting, *self._invalid]):
-            spec = self._waiting.get(name) or self._known.get(name)
+            # What is running is the confirmed definition. A hand edit waits beside it.
+            spec = self._known.get(name) or self._waiting.get(name)
+            edited = name in self._waiting and name in self._known
             connection = self._connections.get(name)
             shadowing = name in self._invalid and name in self._builtins
             if name in self._invalid and not shadowing:
                 status, error = "invalid", self._invalid[name]
-            elif name in self._waiting:
+            elif name in self._waiting and not edited:
                 status, error = "needs_confirmation", "Press Sync tools to review and confirm it."
             elif name in self._off:
                 status, error = "switched_off", None
@@ -112,6 +114,8 @@ class McpHub:
                 "coding_agents": bool(spec and spec.coding_agents),
                 "status": status,
                 "error": error,
+                # The old settings still run, so the status is theirs. This says there is an edit to review.
+                "pending_edit": edited,
             })
         return result
 
@@ -185,6 +189,9 @@ class McpHub:
             self._step(name, "confirm")
             if not await self.host.confirm("changed", spec):
                 self._waiting[name] = spec
+                running = self._known.get(name)
+                if running is not None and self._enabled(name) == (name in self._off):
+                    await self._replace_if_on(running)  # the old copy still follows its switch
                 self._step(name, "cancelled")
                 return
             self.store.approve(spec)
@@ -231,6 +238,26 @@ class McpHub:
             raise SpecError(f"An MCP named '{name}' already exists. Remove it first.")
         return spec
 
+    def validate_update(self, name: str, config: Mapping[str, Any]) -> ServerSpec:
+        if name in self._builtins or name not in self._known:
+            raise SpecError(f"There is no confirmed MCP named '{name}' that can be changed.")
+        return parse_spec(name, config, reserved=self.store.reserved | set(self._builtins))
+
+    async def update(self, name: str, config: Mapping[str, Any]) -> None:
+        """Change a server's settings: confirm, restart it, and go back to the old settings if that fails."""
+        spec = self.validate_update(name, config)
+        old = self._known[name]
+        self.store.replace(spec)
+        await self.sync(restart=[name])
+        step = dict(self.report.get(name, {}))
+        if step.get("status") == "ready":
+            return
+        self.store.save(old)  # the old settings, confirmed again
+        self._waiting.pop(name, None)
+        if step.get("status") != "cancelled":
+            await self.sync(restart=[name])
+        self.report = {name: {**step, "kept_old": True}}
+
     def check_removable(self, name: str) -> None:
         if name in self._builtins:
             raise SpecError("Built-in servers can't be removed. Switch them off in Settings instead.")
@@ -271,8 +298,7 @@ class McpHub:
             return
         async with self._lock:
             for name, spec in list(self._known.items()):
-                if name in self._waiting:
-                    continue
+                # A hand edit waiting for confirmation doesn't stop the running copy following its switch.
                 on = self._enabled(name)
                 if on == (name in self._off):
                     await self._safely(spec, self._replace_if_on(spec))

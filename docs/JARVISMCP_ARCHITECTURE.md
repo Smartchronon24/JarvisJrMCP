@@ -133,7 +133,9 @@ Five layers, where 1 to 3 are the product:
 | [hub/store.py](../jarvismcp/hub/store.py) | Servers file, approvals, reserved names, restart marks |
 | [hub/spec.py](../jarvismcp/hub/spec.py) | Validation, fingerprint, confirmation text |
 | [hub/connection.py](../jarvismcp/hub/connection.py) | One process or HTTP connection, owned by one task |
-| [hub/paste.py](../jarvismcp/hub/paste.py) | Understands pasted JSON, addresses and commands |
+| [hub/paste.py](../jarvismcp/hub/paste.py) | Understands pasted JSON, addresses and commands. `describe_entry` and `load_settings` are also used to read other apps' settings |
+| [gallery.py](../jarvismcp/gallery.py) | The list of well-known servers the dashboard adds from a form. One dictionary per entry; `entry_config` builds the settings |
+| [dashboard/importing.py](../jarvismcp/dashboard/importing.py) | Finds servers already set up in Claude Code, Copilot CLI, OpenCode and VS Code. Read only |
 | [hub/remote.py](../jarvismcp/hub/remote.py) | Streamable HTTP and SSE |
 | [hub/launch.py](../jarvismcp/hub/launch.py) | Environment and folder of an added process server |
 | [hub/files.py](../jarvismcp/hub/files.py) | Atomic JSON writes, reads that tolerate Windows locking and BOMs |
@@ -406,7 +408,7 @@ The standalone CLI records nothing. Only the repo's launcher passes an `audit` f
 | Secrets given to servers | Filtered environment per server | A server runs as the user and can read files |
 | Harness writes | Refused, or a prompt per call showing the arguments | Reads run without asking |
 | What is a read | An explicit list for built-ins. The name's verbs for added servers | A `get_` tool that deletes would pass |
-| Hidden servers | Not started, not searchable, refused | See bug B1 |
+| Hidden servers | Not started, not searchable, refused. A hand edit waiting for confirmation doesn't change this | |
 | Chat calls | Approval card and workspace check | Auto mode inside the workspace |
 | Both web servers | 127.0.0.1, Host and Origin checks | No login, so any local process can use them |
 | The harness itself | Nothing here | Its own shell can edit every file above. JarvisMCP is not a sandbox |
@@ -416,15 +418,15 @@ server, and `confirm` is a native window, not an HTTP parameter.
 
 ## 9. Known bugs and risks
 
-### Bugs reproduced on 2026-12-16, not fixed
+### Bugs reproduced on 2026-12-16, fixed on 2026-12-21
 
-The owner asked for these to be documented, not fixed. Ask before changing code for them.
+The table keeps what each bug was. All three are fixed, with tests in `jarvismcp/tests/test_open_bugs.py`.
 
 | ID | Bug | Cause |
 |---|---|---|
-| B1 | Hand-edit a running server, don't confirm, then switch it off: calls are refused but **its process keeps running** | `apply_switches` skips names in `_waiting`, and `_sync_one` returns before its switch check |
-| B4 | A server added after a session started works, but isn't named in that session's handshake text or cached tool descriptions | The handshake is built once, and tool descriptions refresh only if the harness re-lists. The `list_tools` tool is correct |
-| B5 | After an unconfirmed hand edit, status says `needs_confirmation` while the old definition still answers calls | An unconfirmed edit leaves the trusted connection running, and the status shows only the edit |
+| B1 | Hand-edit a running server, don't confirm, then switch it off: calls are refused but **its process keeps running** | `apply_switches` skipped names in `_waiting`, and `_sync_one` returned before its switch check. Fixed: the running (confirmed) copy always follows its switch |
+| B4 | A server added after a session started works, but isn't named in that session's handshake text or cached tool descriptions | The handshake is built once, and tool descriptions refresh only if the harness re-lists. Fixed: the session sends `tools/list_changed` within about 2 s of a server being added, removed or switched, and the handshake text says the list can change. The handshake text itself can't change mid-session |
+| B5 | After an unconfirmed hand edit, status says `needs_confirmation` while the old definition still answers calls | The status showed only the edit. Fixed: the status is the running copy's, with `pending_edit` true and a warning on the dashboard card. `needs_confirmation` now means a server never confirmed |
 
 ### Risks
 
@@ -462,7 +464,7 @@ git, so open it by path). The top priority is making JarvisMCP usable by other p
 
 **Suggested order**
 
-1. B1 to B5, only once the owner asks for fixes.
+1. B1, B4 and B5 are fixed (2026-12-21).
 2. Test with a real model in Copilot or Claude Code: does it call `find_tools` unprompted, and
    does it pick well? All harness tests so far used a scripted model.
 3. Per-tool policy and approval at the execution boundary, before any tool that spends money.

@@ -44,3 +44,9 @@ Implementation_Reports/
 
 # Built locally and put into the wheel; too large and too opaque for git.
 jarvismcp/vendor/whatsapp/bin/
+
+# Local cloud workspace and notes that should stay out of the package commit.
+/Cloud-workspace_output/
+/JarvisMCP_pending-work.md
+/docs/*Project Discussion*Architecture Notes.md
+/docs/hardware JarvisMCP.md

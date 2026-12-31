@@ -108,6 +108,12 @@ class McpAdmin:
                     config = {**config, "coding_agents": True}
                 hub.validate_new(name, config)
                 work = lambda: hub.add(name, config)
+            elif action == "update":
+                config = data.get("config")
+                if self._share_all and isinstance(config, dict):
+                    config = {**config, "coding_agents": True}
+                hub.validate_update(name, config)
+                work = lambda: hub.update(name, config)
             elif action == "remove":
                 hub.check_removable(name)
                 work = lambda: hub.remove(name)

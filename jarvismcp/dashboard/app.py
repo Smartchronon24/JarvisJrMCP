@@ -26,12 +26,13 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from jarvismcp import native_confirm, presets
+from jarvismcp import __version__, gallery, native_confirm, presets
 from jarvismcp.access.permissions import LEVELS, Permissions
 from jarvismcp.access.policy import is_read_only
 from jarvismcp.access.switches import Switches
 from jarvismcp.calllog import CallLog
 from jarvismcp.dashboard.admin import McpAdmin
+from jarvismcp.dashboard import importing
 from jarvismcp.dashboard.connect import ConnectError, Connector
 from jarvismcp.dashboard.local import LocalOnlyMiddleware
 from jarvismcp.hub import ConfigStore, McpHub, ServerSpec, SpecError
@@ -236,12 +237,22 @@ class Dashboard:
                 "on": name not in off,
                 "status": status,
                 "error": server.get("error") if status != "switched_off" else None,
-                "warning": warnings.get(name) if name not in off else None,
+                "warning": (
+                    "You edited this server's settings by hand. The old settings are still running. "
+                    "Press Sync and confirm to use the edit."
+                    if server.get("pending_edit") else warnings.get(name) if name not in off else None
+                ),
                 "tools": tools,
             })
         errors = [self.switches.error, self.permissions.error, self.hub.config_error]
         return {
             "presets": self.presets(names),
+            "gallery": gallery.listing(set(names)),
+            "scoped": gallery.scoped(),
+            "folders": gallery.folder_access(self._existing()),
+            "keys": self.keys(),
+            "about": {"version": __version__, "servers_file": str(self.profile.config_file), "platform": sys.platform},
+            "home": str(Path.home()),
             "servers": servers,
             "errors": [error for error in errors if error],
             "can_confirm": sys.platform == "win32",
@@ -289,6 +300,57 @@ class Dashboard:
         except (ValueError, OSError) as exc:
             return _error(str(exc))
         return JSONResponse(self.state())
+
+    def keys(self) -> list[dict[str, Any]]:
+        """Added servers that hold a key or token the user may need to change."""
+        added = self._existing()
+        found = []
+        for name in added:
+            entry = gallery.BY_ID.get(name)
+            fields = entry["fields"] if entry and "scope" not in entry else presets.PRESETS.get(name, {}).get("fields", [])
+            if name in self.profile.builtins or not fields:
+                continue
+            title = entry["title"] if entry else presets.PRESETS[name]["title"]
+            found.append({"server": name, "title": title, "fields": [{"id": f["id"], "label": f["label"]} for f in fields]})
+        return found
+
+    async def build_gallery_entry(self, request):
+        """``{"id", "values"}`` gives the settings to add. Nothing is started or saved."""
+        data = await _body(request)
+        if data is None:
+            return _error("Send JSON.", 415)
+        try:
+            config = gallery.entry_config(data.get("id"), data.get("values") or {})
+        except ValueError as exc:
+            return _error(str(exc))
+        if problem := gallery.missing_program(gallery.BY_ID[data["id"]]):
+            return _error(problem)
+        name = gallery.server_name(data["id"], data.get("values") or {}, set(self.names()))
+        return JSONResponse({"name": name, "config": config})
+
+    def _existing(self) -> dict[str, dict[str, Any]]:
+        try:
+            specs = self.store.load()[0]
+        except SpecError:
+            return {}
+        return {name: {"url": spec.url, "command": spec.command, "args": list(spec.args)} for name, spec in specs.items()}
+
+    async def list_importable(self, request):
+        """Servers already set up in the user's harnesses. Their settings are not included."""
+        found = await asyncio.to_thread(importing.candidates, self.connector, self._existing())
+        return JSONResponse({"servers": found})
+
+    async def take_import(self, request):
+        """``{"id"}`` gives the settings of one server found by the list above."""
+        data = await _body(request)
+        if data is None or not isinstance(data.get("id"), str):
+            return _error("Send JSON with an id.", 415)
+        item = await asyncio.to_thread(importing.one, self.connector, data["id"])
+        if item is None:
+            return _error("That server is no longer in its settings file.", 404)
+        if item["name"] in self.profile.reserved:
+            item["name"] = f"{item['name'][:20]}-2"  # a built-in has that name
+        return JSONResponse(item)
 
     async def get_state(self, request):
         return JSONResponse(self.state())
@@ -417,11 +479,15 @@ def create_app(dashboard: Dashboard) -> Starlette:
         Route("/", _file("index.html")),
         Route("/app.js", _file("app.js")),
         Route("/style.css", _file("style.css")),
+        Route("/theme.js", _file("theme.js")),
         Route("/favicon.ico", _no_icon),
         Route("/api/state", dashboard.get_state, methods=["GET"]),
         Route("/api/switch", dashboard.set_switch, methods=["POST"]),
         Route("/api/permissions", dashboard.set_permissions, methods=["POST"]),
         Route("/api/preset", dashboard.set_up_preset, methods=["POST"]),
+        Route("/api/gallery", dashboard.build_gallery_entry, methods=["POST"]),
+        Route("/api/import", dashboard.list_importable, methods=["GET"]),
+        Route("/api/import", dashboard.take_import, methods=["POST"]),
         Route("/api/usage", dashboard.get_usage, methods=["GET"]),
         Route("/api/quota", dashboard.set_quota, methods=["POST"]),
         Route("/api/connect", dashboard.get_connections, methods=["GET"]),

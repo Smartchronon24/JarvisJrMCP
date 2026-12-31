@@ -80,9 +80,42 @@ A web page on this computer only, with no chat and no model. `jarvismcp dashboar
 | Page | What it does |
 |---|---|
 | Overview | Calls per day, success rate, most used tools, each recent call with its arguments and result |
-| Servers | Add by pasting JSON, an address or a command. Switch, restart, sync, remove |
-| Tools | Search every tool, and set permissions, one or many at once |
+| Servers | A card per server. Click one to see its tools, search and sort them, and set each tool's permission, one or many at once. Add a tool (see below). Switch, restart, sync, remove |
 | Connect | Add JarvisMCP to Claude Code, Copilot CLI, OpenCode or VS Code, or take it out. A block to copy for other apps |
+
+### Adding a tool
+
+**+ Add a tool** has two ways in, and neither needs JSON:
+
+- **Pick from the list:** web pages, a browser, library docs, GitHub, memory, time, Obsidian and
+  WhatsApp. Each has plain steps and a box for the key it needs. A tool whose program (Node or
+  uv) isn't installed says what to install.
+- **Paste a config:** whatever a server's README gives you (a JSON block, an address, or a
+  command). Each placeholder such as `<API_KEY>` becomes a box. The raw JSON is under Advanced.
+
+After the Windows confirmation the dialog says what happened: the tools it found, or why the
+server didn't start, in plain words with the raw message below. A server that fails to start
+is not saved.
+
+Tools that other apps already have (Claude Code, Copilot CLI, OpenCode, VS Code) are offered
+on the Servers page and under Settings as **Bring in tools from other apps**. Those apps'
+files are only read, and keys are not shown in the list.
+
+### Settings
+
+- **Appearance:** light, dark or system theme, six accent colours, and animations on or off.
+  Kept in the browser.
+- **Folders and repositories:** where the file and Git tools may work. Each folder or
+  repository is its own server (`files-<folder>`, `git-<folder>`), so removing one removes
+  only that. These are not in the Add a tool list because they are about access, not a tool.
+- **Keys and logins:** replace the key of GitHub, Obsidian and similar tools. Windows asks
+  first, and if the new key doesn't work the old settings are put back.
+- **About:** version, servers file, address.
+
+To offer another server in the list, add one dictionary to `GALLERY` in
+[gallery.py](gallery.py). It needs a title, a description, the fields to ask for and the
+settings; `{field}` in the settings is replaced by what the user typed. Give it a `scope` and
+`prefix` to put it in Settings as a folder-type entry instead.
 
 Connect writes one entry named `jarvismcp`. It first asks in a Windows window, and keeps a
 copy of the settings file as `<name>.jarvismcp-backup`. Claude Code is changed through

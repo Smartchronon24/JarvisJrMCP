@@ -15,7 +15,7 @@ from typing import Any
 
 import anyio
 from mcp import types
-from mcp.server.lowlevel import Server
+from mcp.server.lowlevel import NotificationOptions, Server
 from mcp.server.stdio import stdio_server
 
 from jarvismcp import __version__
@@ -38,7 +38,8 @@ def _instructions(runtime: Runtime) -> str:
     names = ", ".join(runtime.server_names()) or "none yet"
     return (
         "JarvisMCP gives access to the user's connected MCP servers through three tools. "
-        f"Servers when this session started: {names}. list_tools without a server shows the current ones.\n"
+        f"Servers when this session started: {names}. Servers can be added or switched off while it runs, "
+        "so list_tools without a server shows the current ones.\n"
         "To act: find_tools, then call_tool with the exact name and arguments it returned. "
         "Search again with other words, or inside one server, if the first search misses. "
         "To say what a server offers, use list_tools instead of guessing. "
@@ -145,18 +146,47 @@ async def _dispatch(runtime: Runtime, name: str, arguments: dict[str, Any]) -> s
     return json.dumps({"tools": shown}, ensure_ascii=False, separators=(",", ":")) + note
 
 
-def build_server(runtime: Runtime) -> Server:
+def build_server(runtime: Runtime, sessions: set | None = None) -> Server:
+    """``sessions`` collects the connected clients, so they can be told when the servers change."""
     server: Server = Server("jarvismcp", version=__version__, instructions=_instructions(runtime))
+
+    def remember() -> None:
+        if sessions is not None:
+            try:
+                sessions.add(server.request_context.session)
+            except LookupError:
+                pass
 
     @server.list_tools()
     async def list_tools() -> list[types.Tool]:
+        remember()
         return _tools(runtime)
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextContent]:
+        remember()
         return [types.TextContent(type="text", text=await _dispatch(runtime, name, arguments or {}))]
 
     return server
+
+
+async def announce_changes(runtime: Runtime, sessions: set, seconds: float = 2.0) -> None:
+    """Tell connected clients to read the tool descriptions again when a server is added or removed.
+
+    The descriptions name the connected servers, and a client keeps what it read at the start.
+    """
+    last = runtime.server_names()
+    while True:
+        await asyncio.sleep(seconds)
+        now = runtime.server_names()
+        if now == last:
+            continue
+        last = now
+        for session in list(sessions):
+            try:
+                await session.send_tool_list_changed()
+            except (anyio.ClosedResourceError, anyio.BrokenResourceError):
+                sessions.discard(session)
 
 
 async def serve(config: ServeConfig) -> None:
@@ -164,12 +194,16 @@ async def serve(config: ServeConfig) -> None:
     protocol = anyio.wrap_file(TextIOWrapper(sys.stdout.buffer, encoding="utf-8"))
     printed, sys.stdout = sys.stdout, sys.stderr
     runtime = Runtime(config)
-    server = build_server(runtime)
+    sessions: set = set()
+    server = build_server(runtime, sessions)
+    watcher = asyncio.create_task(announce_changes(runtime, sessions))
     try:
         runtime.start()
         async with stdio_server(stdout=protocol) as (read, write):
-            await server.run(read, write, server.create_initialization_options())
+            options = server.create_initialization_options(NotificationOptions(tools_changed=True))
+            await server.run(read, write, options)
     finally:
+        watcher.cancel()
         await runtime.close()
         sys.stdout = printed
 

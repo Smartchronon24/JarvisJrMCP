@@ -118,6 +118,12 @@ class ConfigStore:
         self._write(self.path, document)
         self.approve(spec)
 
+    def replace(self, spec: ServerSpec) -> None:
+        """Write a changed definition without confirming it, so it is asked about before it runs."""
+        document = self._document()
+        document["mcpServers"][spec.name] = spec.to_config()
+        self._write(self.path, document)
+
     def delete(self, name: str) -> None:
         document = self._document()
         document["mcpServers"].pop(name, None)

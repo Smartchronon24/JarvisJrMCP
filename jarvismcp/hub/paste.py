@@ -45,16 +45,27 @@ def read_paste(text: str) -> list[dict[str, Any]]:
         raise SpecError("That is too long to be an MCP configuration.")
     text = re.sub(r"(?m)^\s*```[\w-]*\s*$", "", text).strip().lstrip("﻿")
 
-    found = []
-    for name, raw in _entries(text):
-        config = _normalize(raw)
-        found.append({
-            "name": _slug(name) if name else _guess_name(config),
-            "config": config,
-            "placeholders": _placeholders(config),
-            "problem": _problem(config),
-        })
-    return found
+    return [describe_entry(name, raw) for name, raw in _entries(text)]
+
+
+def describe_entry(name: str, raw: dict) -> dict[str, Any]:
+    """One server from any client's settings, as {name, config, placeholders, problem}."""
+    config = _normalize(raw)
+    return {
+        "name": _slug(name) if name else _guess_name(config),
+        "config": config,
+        "placeholders": _placeholders(config),
+        "problem": _problem(config),
+    }
+
+
+def load_settings(text: str) -> Any:
+    """A harness's settings file, comments and trailing commas allowed."""
+    return _load_json(text.strip().lstrip("\ufeff"))
+
+
+def is_server(value: Any) -> bool:
+    return _is_server(value)
 
 
 # -- reading -----------------------------------------------------------------

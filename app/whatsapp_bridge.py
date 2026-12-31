@@ -181,6 +181,8 @@ def start() -> bool:
     _process = subprocess.Popen(
         [str(exe)],
         cwd=str(exe.parent),
+        # Nothing here listens for webhooks, so each message would log a connection error.
+        env={**os.environ, "WEBHOOK_ENABLED": "false"},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

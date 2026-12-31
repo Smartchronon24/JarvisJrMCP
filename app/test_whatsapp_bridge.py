@@ -57,3 +57,26 @@ def test_the_executable_is_found_whatever_the_working_directory(monkeypatch, tmp
     monkeypatch.chdir(tmp_path)
     exe = bridge.find_executable()
     assert exe is None or exe.is_absolute()
+
+
+def test_the_bridge_is_started_with_webhooks_off(monkeypatch, tmp_path):
+    """Nothing in Jarvis listens for webhooks, so each message used to log a connection error."""
+    exe = tmp_path / "bridge.exe"
+    exe.write_bytes(b"")
+    seen = {}
+
+    class Stub:
+        stdout = io.StringIO("")
+
+        def poll(self):
+            return 0
+
+    def popen(*args, **kwargs):
+        seen.update(kwargs)
+        return Stub()
+
+    monkeypatch.setattr(bridge, "find_executable", lambda: exe)
+    monkeypatch.setattr(bridge.subprocess, "Popen", popen)
+    monkeypatch.setattr(bridge.threading, "Thread", lambda *a, **k: type("T", (), {"start": lambda self: None})())
+    assert bridge.start() is True
+    assert seen["env"]["WEBHOOK_ENABLED"] == "false"

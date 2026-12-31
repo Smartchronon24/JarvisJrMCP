@@ -1,27 +1,31 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
     <title>JarvisMCP</title>
+    <script src="theme.js"></script>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
     <nav>
-        <div class="brand"><span class="mark"></span>JarvisMCP</div>
-        <a href="#overview">Overview</a>
-        <a href="#servers">Servers</a>
-        <a href="#tools">Tools</a>
-        <a href="#connect">Connect</a>
+        <div class="brand"><span class="mark"></span><span>JarvisMCP</span></div>
+        <a href="#overview" data-icon="overview">Overview</a>
+        <a href="#servers" data-icon="servers">Servers</a>
+        <a href="#connect" data-icon="connect">Connect</a>
+        <a href="#settings" data-icon="settings">Settings</a>
+        <button id="theme-toggle" class="ghost" aria-label="Switch between light and dark theme"></button>
     </nav>
     <main>
         <div id="banner" role="alert" hidden></div>
         <section id="overview" hidden></section>
         <section id="servers" hidden></section>
-        <section id="tools" hidden></section>
         <section id="connect" hidden></section>
+        <section id="settings" hidden></section>
     </main>
     <dialog id="add"></dialog>
+    <div id="toasts" aria-live="polite"></div>
     <script src="app.js"></script>
 </body>
 </html>
